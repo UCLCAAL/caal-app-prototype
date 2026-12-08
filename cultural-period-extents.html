@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title >CAAL Workspace - Cultural Period Extents</title>
+
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css"
+  />
+
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="viewer-detail-panel.css">
+<link rel="stylesheet" href="cultural-period-extents.css?v=20261208-17">
+<link rel="stylesheet" href="other-workspaces.css?v=1">
+</head>
+
+<body data-page="cultural-period-extents">
+  <!-- =========================================
+       GLOBAL APP HEADER
+       ========================================= -->
+  <header class="app-header">
+    <div class="app-brand">
+      <img
+        src="assets/logo_plain.png"
+        alt="CAAL project logo"
+        class="app-brand-logo"
+      />
+      <div class="app-brand-text">
+        <h1 data-workspace-title>CAAL Workspace</h1>
+        <p
+          
+          
+        >
+          Cultural period extents
+        </p>
+      </div>
+    </div>
+
+    <nav class="main-nav" aria-label="Main navigation">
+      <a href="home.html" class="nav-link" data-i18n="nav_home">Home</a>
+      <a href="monuments.html" class="nav-link" data-i18n="nav_monuments">Monuments</a>
+      <a href="archive.html" class="nav-link" data-i18n="nav_archive">Archive</a>
+      <a
+        href="viewer.html"
+        class="nav-link"
+        data-i18n="nav_viewer"
+        data-viewer-nav
+        hidden
+      >
+        Viewer
+      </a>
+    <details class="extent-workspaces" id="otherWorkspaces" hidden><summary class="nav-link nav-link-active" aria-label="Other Workspaces">Other Workspaces <span aria-hidden="true">▾</span></summary><div class="extent-workspaces-menu"><a href="cultural-period-extents.html" aria-current="page">Cultural Period Extents</a><span aria-hidden="true">|</span><span aria-disabled="true">RS Lines</span><span aria-hidden="true">|</span><span aria-disabled="true">RS Polygons</span><span aria-hidden="true">|</span><span aria-disabled="true">RS Groups</span></div></details>
+    </nav>
+
+    <div class="header-tools">
+      <div class="signed-in-user-pill" id="signedInUserPill" hidden>
+        <span class="signed-in-label" data-i18n="signed_in_as">Signed in as</span>
+        <strong id="signedInUserName"></strong>
+        <span id="signedInUserWorkspace" class="signed-in-workspace"></span>
+      </div>
+
+      <button
+        type="button"
+        class="action-btn js-logout-btn"
+        data-i18n="logout_button"
+      >
+        Log out
+      </button>
+
+      <div class="lang-switcher">
+        <label for="languageSelect" data-i18n="language_label">Language</label>
+        <select id="languageSelect">
+          <option value="en">English</option>
+          <option value="ru">Русский</option>
+          <option value="zh">中文</option>
+          <option value="kk">Қазақша</option>
+          <option value="ky">Кыргызча</option>
+          <option value="tg">Тоҷикӣ</option>
+          <option value="tk">Türkmençe</option>
+          <option value="uz">O'zbekcha</option>
+        </select>
+      </div>
+    </div>
+
+    <script>
+      (function () {
+        const lang =
+          localStorage.getItem("caal_ui_language_bootstrap") ||
+          localStorage.getItem("caal_ui_language") ||
+          "en";
+
+        const fallbackLang = ["kk", "ky", "tg", "tk", "uz"].includes(lang)
+          ? "ru"
+          : "en";
+
+        const shell = {
+          en: {
+            app_title: "CAAL Workspace",
+            nav_home: "Home",
+            nav_monuments: "Monuments",
+            nav_archive: "Archive",
+            nav_viewer: "Viewer",
+            logout_button: "Log out",
+            language_label: "Language",
+            viewer_workspace_subtitle: "Cultural period extents"
+          },
+          ru: {
+            app_title: "Рабочее пространство CAAL",
+            nav_home: "Главная",
+            nav_monuments: "Памятники",
+            nav_archive: "Архив",
+            nav_viewer: "Просмотр",
+            logout_button: "Выйти",
+            language_label: "Язык",
+            viewer_workspace_subtitle: "Просмотр ресурсов"
+          },
+          zh: {
+            app_title: "CAAL工作区",
+            nav_home: "首页",
+            nav_monuments: "遗址",
+            nav_archive: "档案",
+            nav_viewer: "查看器",
+            logout_button: "退出登录",
+            language_label: "语言",
+            viewer_workspace_subtitle: "资源查看器"
+          }
+        };
+
+        function shellText(key, fallback) {
+          return (
+            shell[lang]?.[key] ||
+            shell[fallbackLang]?.[key] ||
+            shell.en?.[key] ||
+            fallback ||
+            key
+          );
+        }
+
+        document.documentElement.lang = lang;
+
+        document.querySelectorAll("[data-i18n]").forEach((el) => {
+          const key = el.dataset.i18n;
+          el.textContent = shellText(key, el.textContent);
+        });
+      })();
+    </script>
+  </header>
+
+<main id="extentApp" class="workspace-shell monuments-workspace viewer-workspace viewer-drawer-shell details-collapsed" data-viewer-drawer hidden>
+<aside class="workspace-pane browse-pane"><div class="pane-header pane-header-inline"><div><h2>Browse</h2><p>Search and manage cultural-period extents</p></div></div><div class="pane-body">
+
+<div class="extent-ownership"><label class="browse-checkbox"><input id="myExtents" type="checkbox" checked> My extents</label><label class="browse-checkbox"><input id="allExtents" type="checkbox" checked> All extents</label></div><div class="results-panel viewer-layer-panel"><div class="results-panel-header"><h3>Extent types</h3></div><div id="typeFilters" class="viewer-layer-grid"></div></div>
+<div class="results-panel"><div class="results-panel-header"><h3>Cultural periods</h3></div><p id="periodInfo" class="cache-status-line">Choose a cultural period</p><button class="action-btn" id="newExtent" disabled>Create extent</button><div class="active-filter-strip caal-active-filter-row" id="periodFilterStrip" hidden><div class="active-filter-chips" id="periodFilterChips"></div><button type="button" class="action-btn clear-filters-btn caal-clear-filters" id="clearPeriodFilters">Clear filters</button></div><div class="advanced-filter-tree-picker legacy-tree-picker"><input id="search" class="legacy-tree-search" type="search" aria-label="Search cultural periods" placeholder="Search cultural periods..."><div id="tree" class="legacy-tree"></div></div></div>
+<div class="viewer-spatial-search">
+          <div class="results-panel-header viewer-spatial-search-header">
+            <h3 data-i18n="viewer_spatial_search">
+              Spatial search
+            </h3>
+          </div>
+
+          <div class="viewer-spatial-search-actions">
+            <div class="viewer-spatial-draw-choice">
+              <button
+                type="button"
+                class="action-btn viewer-spatial-search-btn"
+                id="drawViewerSpatialPolygonBtn"
+                aria-pressed="false"
+                aria-expanded="false"
+                aria-haspopup="menu"
+                title="Choose an area drawing method"
+                data-i18n-title="viewer_spatial_draw_area_help"
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  width="15"
+                  height="15"
+                >
+                  <path
+                    d="M5 5 18 4l2 10-8 6-9-5Z"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linejoin="round"
+                  />
+                  <circle cx="5" cy="5" r="1.7" fill="currentColor" />
+                  <circle cx="18" cy="4" r="1.7" fill="currentColor" />
+                  <circle cx="20" cy="14" r="1.7" fill="currentColor" />
+                  <circle cx="12" cy="20" r="1.7" fill="currentColor" />
+                  <circle cx="3" cy="15" r="1.7" fill="currentColor" />
+                </svg>
+
+                <span
+                  id="drawViewerSpatialPolygonBtnLabel"
+                  data-i18n="viewer_spatial_draw_area"
+                >
+                  Draw area
+                </span>
+
+                <span
+                  class="viewer-spatial-draw-chevron"
+                  aria-hidden="true"
+                >
+                  ▾
+                </span>
+              </button>
+
+              <div
+                id="viewerSpatialDrawMenu"
+                class="viewer-spatial-draw-menu"
+                role="menu"
+                hidden
+              >
+                <button
+                  type="button"
+                  id="viewerSpatialRectangleOption"
+                  class="viewer-spatial-draw-option"
+                  role="menuitem"
+                >
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    width="16"
+                    height="16"
+                  >
+                    <rect
+                      x="4"
+                      y="5"
+                      width="16"
+                      height="14"
+                      rx="1"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.8"
+                    />
+                  </svg>
+
+                  <span data-i18n="viewer_spatial_rectangle">
+                    Rectangle
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  id="viewerSpatialPolygonOption"
+                  class="viewer-spatial-draw-option"
+                  role="menuitem"
+                >
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    width="16"
+                    height="16"
+                  >
+                    <path
+                      d="M5 5 18 4l2 10-8 6-9-5Z"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.8"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+
+                  <span data-i18n="viewer_spatial_polygon">
+                    Polygon
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              class="action-btn viewer-spatial-search-btn"
+              id="filterToMapViewBtn"
+              aria-pressed="false"
+              title="Search using the current visible map extent"
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                width="17"
+                height="17"
+              >
+                <path
+                  d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                />
+                <rect
+                  x="7.5"
+                  y="7.5"
+                  width="9"
+                  height="9"
+                  rx="1"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                />
+              </svg>
+
+              <span
+                id="filterToMapViewBtnLabel"
+                data-i18n="viewer_spatial_map_extent"
+              >
+                Map extent
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div class="active-filter-strip" id="extentSpatialChip" hidden><button type="button" class="active-filter-chip" id="clearSpatial">Spatial filter ×</button></div><div class="results-panel"><div class="results-panel-header"><h3>Extent records</h3><span id="recordCount"></span></div><p id="browseMessage" class="cache-status-line" role="status"></p><div id="viewerResultsList"></div></div>
+<select id="period" hidden></select><select id="existing" hidden></select><button id="openExtent" hidden></button><input id="refs" type="checkbox" checked hidden><input id="sites" type="checkbox" hidden><button id="refreshSites" hidden></button></div></aside>
+<section class="workspace-pane map-pane"><div class="pane-header pane-header-inline"><div><h2>Map</h2><p>Click an extent to view its details</p></div></div><div class="map-pane-body"><div id="map" class="has-coordinate-status"><div id="snapStatus" class="extent-tool-hint" role="status" hidden></div><div id="geometryMapGuide" class="extent-map-guide" hidden><div class="extent-map-guide-heading"><strong id="geometryGuideTitle"></strong><button id="dismissGeometryGuide" type="button" class="icon-btn" aria-label="Dismiss geometry instructions" title="Dismiss instructions">×</button></div><div id="geometryGuideText" role="status" aria-live="polite"></div><div id="traceActions" hidden><div id="traceRouteLabel" class="extent-trace-legend" hidden><span><i class="extent-trace-swatch new-boundary" aria-hidden="true"></i> New boundary</span><span><i class="extent-trace-swatch old-boundary" aria-hidden="true"></i> Section replaced</span></div><div class="extent-trace-buttons"><button type="button" class="action-btn primary" id="traceConfirm" hidden>Confirm change</button><button type="button" class="action-btn" id="traceAlternative" hidden>Next route</button><button type="button" class="action-btn" id="traceCancel">Cancel</button></div></div></div><div class="viewer-map-coordinate-status" id="coords">Longitude: — · Latitude: — · WGS 84 · EPSG:4326</div></div><div class="map-options-panel viewer-map-layers-panel" id="viewerMapLayersPanel" hidden><div class="map-options-header"><strong>Map layers</strong><button type="button" class="icon-btn" id="closeViewerMapLayersBtn" aria-label="Close map layers">×</button></div><div class="map-options-section"><label for="basemap">Basemap</label><select class="form-control" id="basemap"><option value="maptiler-hybrid">Satellite with roads</option><option value="maptiler-streets">Street map</option><option value="maptiler-satellite">Satellite only</option><option value="maptiler-topo">Topographic map</option><option value="osm">OpenStreetMap</option></select></div><div class="map-options-section"><strong>Reference layers</strong><label class="browse-checkbox"><input type="checkbox" id="showCoast" checked> Coastlines</label><label class="browse-checkbox"><input type="checkbox" id="showRegional"> Administrative boundaries</label><label class="browse-checkbox"><input type="checkbox" id="showOtherExtents" checked> Other extents</label><small>Modern reference lines (zoom 4+)</small><div id="referenceStatus" role="status"></div></div></div><div
+          id="viewerLocatePanel"
+          class="viewer-locate-panel"
+          hidden
+        >
+          <div class="viewer-locate-panel-header">
+            <strong data-i18n="locate">
+              Locate
+            </strong>
+
+            <button
+              type="button"
+              id="closeViewerLocatePanelBtn"
+              class="icon-btn"
+              aria-label="Close locate tools"
+              title="Close locate tools"
+            >
+              ×
+            </button>
+          </div>
+
+          <div class="viewer-locate-section">
+            <div
+              class="viewer-locate-section-title"
+              data-i18n="go_to_coordinates"
+            >
+              Go to coordinates
+            </div>
+
+            <div class="viewer-locate-coordinate-fields">
+              <label>
+                <span data-i18n="longitude">
+                  Longitude
+                </span>
+
+                <input
+                  type="number"
+                  id="viewerLocateLongitude"
+                  class="form-control"
+                  step="any"
+                  min="-180"
+                  max="180"
+                  inputmode="decimal"
+                  placeholder="66.000000"
+                >
+              </label>
+
+              <label>
+                <span data-i18n="latitude">
+                  Latitude
+                </span>
+
+                <input
+                  type="number"
+                  id="viewerLocateLatitude"
+                  class="form-control"
+                  step="any"
+                  min="-90"
+                  max="90"
+                  inputmode="decimal"
+                  placeholder="42.000000"
+                >
+              </label>
+            </div>
+
+            <div class="viewer-locate-coordinate-footer">
+              <span class="viewer-locate-crs">
+                WGS 84 · EPSG:4326
+              </span>
+
+              <button
+                type="button"
+                id="viewerGoToCoordinateBtn"
+                class="icon-action-btn viewer-locate-go-btn"
+                title="Go to coordinates"
+                aria-label="Go to coordinates"
+                data-i18n-title="go_to_coordinates"
+                data-i18n-aria-label="go_to_coordinates"
+              >
+                <!-- filled from JS -->
+              </button>
+            </div>
+          </div>
+
+          <div class="viewer-locate-section viewer-locate-geolocation-section">
+            <button
+              type="button"
+              id="viewerMyLocationBtn"
+              class="action-btn viewer-my-location-btn"
+            >
+              <span
+                id="viewerMyLocationIcon"
+                class="viewer-my-location-icon"
+                aria-hidden="true"
+              ></span>
+
+              <span data-i18n="my_location">
+                My location
+              </span>
+            </button>
+
+            <div
+              id="viewerLocateStatus"
+              class="viewer-locate-status"
+              hidden
+              role="status"
+            ></div>
+          </div>
+        </div>
+
+    <div
+      id="viewerMeasurementPanel"
+      class="viewer-measurement-panel"
+      hidden
+    >
+      <div class="viewer-measurement-panel-header">
+        <strong data-i18n="map_tools">Tools</strong>
+
+        <button
+          type="button"
+          id="closeViewerMeasurementPanelBtn"
+          class="icon-btn"
+          aria-label="Close measurement tools"
+          title="Close measurement tools"
+          data-i18n-aria-label="close_measurement_tools"
+          data-i18n-title="close_measurement_tools"
+        >×</button>
+      </div>
+
+      <div class="viewer-measurement-actions">
+        <button
+          type="button"
+          id="viewerMeasureDistanceBtn"
+          class="action-btn viewer-measurement-action"
+          aria-pressed="false"
+          data-i18n="measure_distance"
+        >Measure distance</button>
+
+        <button
+          type="button"
+          id="viewerMeasureAreaBtn"
+          class="action-btn viewer-measurement-action"
+          aria-pressed="false"
+          data-i18n="measure_area"
+        >Measure area</button>
+
+        <button
+          type="button"
+          id="viewerMeasurePointBtn"
+          class="action-btn viewer-measurement-action"
+          aria-pressed="false"
+          data-i18n="point_coordinates"
+        >
+          Point coordinates
+        </button>
+      </div>
+
+      <div
+        id="viewerMeasurementInstruction"
+        class="viewer-measurement-instruction"
+        hidden
+      ></div>
+
+      <div
+        id="viewerMeasurementResult"
+        class="viewer-measurement-result"
+        aria-live="polite"
+      ></div>
+    </div>
+
+        <div class="map-options-panel" id="mapOptionsPanel" hidden>
+          <div class="map-options-header">
+            <strong data-i18n="map_options">Map options</strong>
+            <button
+              type="button"
+              class="icon-btn"
+              id="closeMapOptionsBtn"
+              aria-label="Close map options"
+              data-i18n-aria-label="close_map_options"
+            >
+              ×
+            </button>
+          </div>
+
+          <div class="map-options-section">
+            <div class="map-options-section-title" data-i18n="labels">Labels</div>
+
+            <label class="map-options-check">
+              <input type="checkbox" id="showMapLabelsCheckbox" />
+              <span data-i18n="show_labels">Show labels</span>
+            </label>
+
+            <div class="map-options-subsection" id="mapLabelsOptions" hidden>
+              <label for="mapLabelScopeSelect" data-i18n="label_records">
+                Label records
+              </label>
+
+              <select id="mapLabelScopeSelect" class="form-control">
+                <option value="results" data-i18n="records_shown_on_map">
+                  Records shown on map
+                </option>
+                <option value="selected" data-i18n="selected_record">
+                  Selected record
+                </option>
+              </select>
+
+              <p class="map-options-help" id="mapLabelScopeHelp">
+                Labels apply to records currently drawn on the map.
+              </p>
+
+              <p class="map-label-warning" id="mapLabelWarning" hidden>
+                Too many records to label clearly. Zoom in for labels.
+              </p>
+
+              <label for="mapLabelModeSelect" data-i18n="label_content">
+                Label content
+              </label>
+
+              <select id="mapLabelModeSelect" class="form-control">
+                <option value="name" selected data-i18n="name">Name</option>
+                <option value="caal_id" data-i18n="caal_id">Concept ID</option>
+                <option value="name_caal_id" data-i18n="name_plus_caal_id">
+                  Name + Concept ID
+                </option>
+              </select>
+            </div>
+          </div>
+        </div><div id="extentAuxGuide" class="extent-map-guide" hidden><div class="extent-map-guide-heading"><strong id="auxTitle"></strong><button type="button" class="icon-btn" id="auxClose" title="Cancel">×</button></div><div id="auxText" role="status"></div><div id="auxChoices"></div><div class="extent-trace-buttons"><button type="button" class="action-btn primary" id="auxFinish">Finish</button><button type="button" class="action-btn" id="auxCancel">Cancel</button></div></div></div><div class="map-underbar"><div class="map-status-line" id="mapStatusLine">Map loading...</div></div></section>
+<button id="viewerDetailToggle" class="action-btn viewer-detail-toggle" type="button" aria-controls="viewerDetailPane" aria-expanded="false" hidden>Record details</button><aside class="workspace-pane detail-pane" id="viewerDetailPane" aria-hidden="true" inert><div class="pane-header"><h2>Record Details</h2><button id="viewerDetailMinimise" class="action-btn" type="button">Minimise</button><div class="detail-action-bar"><button id="closeRecord" class="action-btn">Close record</button><button id="editRecord" class="action-btn" type="button" hidden>Edit record</button><button id="saveTop" class="action-btn primary" type="button" hidden>Save</button><button id="cancelEdit" class="action-btn" type="button" hidden>Cancel</button></div></div><div class="pane-body" id="viewerRecordDetails"><div class="record-title"><div class="record-title-main"><h3 id="recordHeading"></h3><p class="copyable-field monument-title-caal-id"><span id="recordSubtitle" class="copyable-field-text"></span><button id="copyConceptId" type="button" class="copy-field-btn" title="Copy to clipboard" aria-label="Copy cultural period ID"></button></p><p id="recordEditedAt" class="extent-title-date"></p></div><div class="record-title-actions record-title-actions-topright"><span id="recordStatusBadge" class="record-status-badge record-status-editable" hidden></span><button id="targetExtent" class="icon-action-btn record-title-icon-btn" type="button" title="Centre on map" aria-label="Centre on map"></button></div></div><div class="detail-item"><span class="detail-label">Cultural period</span><div id="selectedPeriod"></div></div><section id="editTools" class="detail-item extent-geometry-tools" aria-label="Geometry editing">
+<div class="extent-tool-section"><div class="extent-tool-heading"><strong>Draw extent</strong><details class="extent-help"><summary aria-label="Help: Draw extent" title="Help: Draw extent">?</summary><div class="extent-help-text">Click Draw area, then place at least three points on the map. The same button becomes Finish area. Cancel discards only the unfinished drawing. Repeat Draw area to add a separate, non-overlapping area to this extent.</div></details></div>
+<div class="extent-compact-draw"><button type="button" id="draw" class="action-btn extent-icon-tool" title="Draw area" aria-label="Draw area" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7 13 3 21 8 19 19 8 21 3 15Z"/><circle cx="4" cy="7" r="1.5" fill="white"/><circle cx="13" cy="3" r="1.5" fill="white"/><circle cx="21" cy="8" r="1.5" fill="white"/><circle cx="19" cy="19" r="1.5" fill="white"/><circle cx="8" cy="21" r="1.5" fill="white"/><circle cx="3" cy="15" r="1.5" fill="white"/></svg></button><button type="button" id="drawHole" class="action-btn extent-icon-tool" title="Draw excluded area" aria-label="Draw excluded area"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10.5"/><path d="M12 8L16 12L12 16L8 12Z"/><circle cx="12" cy="8" r="1.3" fill="white"/><circle cx="16" cy="12" r="1.3" fill="white"/><circle cx="12" cy="16" r="1.3" fill="white"/><circle cx="8" cy="12" r="1.3" fill="white"/></svg></button><button type="button" id="undoPoint" class="action-btn extent-icon-tool" title="Undo point" aria-label="Undo point"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12"/></svg></button><button type="button" id="cancelDraw" class="action-btn extent-icon-tool extent-danger-tool" title="Cancel unfinished drawing" aria-label="Cancel unfinished drawing"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button><span class="extent-tool-divider" aria-hidden="true"></span><button type="button" id="snapToggle" class="action-btn extent-icon-tool" title="Enable snapping" aria-label="Enable snapping" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 4h5v9a3 3 0 0 0 6 0V4h5v9a8 8 0 0 1-16 0Z M4 8h5m6 0h5"/></svg></button><details class="extent-snap-settings"><summary title="Snapping settings" aria-label="Snapping settings">▾</summary><div><label><input type="checkbox" id="snapCoast" checked> Coastlines</label><label><input type="checkbox" id="snapRegional"> Administrative boundaries</label><label><input type="checkbox" id="snapExtents"> Other extents</label><label class="extent-snap-tolerance">Tolerance <input type="number" id="snapTolerance" min="3" max="25" value="10" class="form-control"> <span>px</span></label></div></details></div><p id="drawHint" class="extent-tool-hint" aria-live="polite"></p></div><div class="extent-tool-section"><div class="extent-tool-heading"><strong>Edit existing geometry</strong><details class="extent-help"><summary aria-label="Help: Edit geometry" title="Help: Edit geometry">?</summary><div class="extent-help-text">Select an area boundary or an excluded interior (hole). Click Edit boundary. Drag white points to move them, click yellow midpoint markers to insert points, or Alt-click white points to remove them (at least three must remain). Click the boundary editing icon again to finish. Delete polygon removes the selected polygon and its holes; Fill hole removes only the selected exclusion. Delete all polygons removes every polygon from the extent, retaining its metadata. Use Draw excluded area to draw a hole strictly inside the selected area.</div></details></div>
+<label for="ring" class="detail-label">Boundary to edit</label><div class="extent-boundary-row"><select id="ring" class="form-control"></select><button type="button" id="fit" class="icon-action-btn record-title-icon-btn" title="Centre on selected area" aria-label="Centre on selected area"></button><button type="button" id="deleteArea" class="action-btn extent-icon-tool extent-danger-tool" title="Delete selected polygon" aria-label="Delete selected polygon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div><div class="extent-compact-edit"><button type="button" id="vertices" class="action-btn extent-icon-tool" title="Edit boundary" aria-label="Edit boundary"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 18 9 7 15 13 21 4"/><circle cx="3" cy="18" r="2" fill="white"/><circle cx="9" cy="7" r="2" fill="white"/><circle cx="15" cy="13" r="2" fill="white"/><circle cx="21" cy="4" r="2" fill="white"/></svg></button><button type="button" id="undoGeometry" class="action-btn extent-icon-tool" title="Undo geometry change" aria-label="Undo geometry change"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12"/></svg></button><button type="button" id="redoGeometry" class="action-btn extent-icon-tool" title="Redo geometry change" aria-label="Redo geometry change"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5m5 5H10a6 6 0 0 0 0 12"/></svg></button><button type="button" id="moveArea" class="action-btn extent-icon-tool" title="Move area" aria-label="Move area"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3"/></svg></button><span class="extent-tool-divider" aria-hidden="true"></span><button type="button" id="snapEditToggle" class="action-btn extent-icon-tool" title="Enable snapping" aria-label="Enable snapping" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 4h5v9a3 3 0 0 0 6 0V4h5v9a8 8 0 0 1-16 0Z M4 8h5m6 0h5"/></svg></button><button type="button" id="traceBoundary" class="action-btn extent-icon-tool" title="Follow reference line between boundary intersections" aria-label="Copy reference line" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 18L7 8L12 14L17 5L21 8"/><path d="M3 18L21 8" stroke-dasharray="3 2"/><circle cx="3" cy="18" r="2" fill="white"/><circle cx="21" cy="8" r="2" fill="white"/></svg></button><span class="extent-tool-divider" aria-hidden="true"></span><button type="button" id="splitArea" class="action-btn extent-icon-tool" title="Split polygon" aria-label="Split polygon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 5L20 3L21 18L5 21Z M10 1L15 23"/><path d="M10 10l-5 3m10 0 5-3"/></svg></button><button type="button" id="mergeAreas" class="action-btn extent-icon-tool" title="Merge polygons" aria-label="Merge polygons"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 4H14V20H3Z M10 8H21V20H10Z"/><path d="M7 12h10m-3-3 3 3-3 3"/></svg></button><span class="extent-tool-divider" aria-hidden="true"></span><button type="button" id="clearGeometry" class="action-btn extent-icon-tool extent-danger-tool" title="Delete all polygons" aria-label="Delete all polygons"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4l8-2 4 5-3 5-9-2Z M4 16l5-3 4 4-3 5-6-2Z"/><path d="M15 13l7 7m0-7l-7 7"/></svg></button></div><p id="editHint" class="extent-tool-hint" aria-live="polite"></p></div></section><div class="detail-item extent-tool-section" id="spatialIO"><div class="extent-tool-heading"><strong id="spatialIOHeading">Export geometry</strong></div><div id="importControls" class="extent-tool-section"><div class="extent-import-row"><input aria-label="Choose a spatial file" id="import" type="file" accept=".json,.geojson,.kml,.kmz,.zip,.gpkg"><details class="extent-help"><summary aria-label="Help: Import geometry" title="Help: Import geometry">?</summary><div class="extent-help-text">Choose a GeoJSON, KML, KMZ, zipped Shapefile or GeoPackage containing polygons.<br>For a file with several layers, choose the layer to import.<br>Review the preview and confirm to replace the current geometry.<br>Holes are retained. Files with unknown coordinate systems or unsupported geometry are rejected.<br>Other formats require the GIS converter to be configured.</div></details></div></div>
+<div class="extent-io-row"><small id="formatAvailability" hidden>GeoJSON only on this server.</small><select class="form-control" id="exportFormat" aria-label="Export format"><option value="geojson">GeoJSON</option><option value="kml">KML</option><option value="kmz">KMZ</option><option value="zip">Shapefile ZIP</option><option value="gpkg">GeoPackage</option></select><button id="exportGeometry" type="button" class="action-btn">Export geometry</button></div><div class="extent-compact-actions"><button id="duplicateGeometry" type="button" class="action-btn">Duplicate as new extent</button><button id="clearHistoryMap" type="button" class="action-btn" hidden>Clear historical overlays</button></div></div><form id="metadata"><fieldset id="editFields"><label class="detail-item"><span class="detail-label">Title</span><input class="form-control" id="title" maxlength="300" required></label><label class="detail-item"><span class="detail-label">Interpretation type</span><select required class="form-control" id="extent_type"><option value="">Choose an extent type</option><option value="political_control">Political territory</option><option value="archaeological_distribution">Archaeological distribution</option><option value="cultural_influence">Cultural influence</option><option value="chronocultural_region">Chronocultural region</option><option value="economic_interaction">Economic and interaction sphere</option></select></label><div class="extent-years"><label class="detail-item"><span class="detail-label">Start year</span><input class="form-control" id="start_year" readonly type="number" step="1"></label><label class="detail-item"><span class="detail-label">End year</span><input class="form-control" id="end_year" readonly type="number" step="1"></label></div><small>Dates are inherited from the cultural period when first saved. Unknown dates remain blank.</small><small id="extentDateRange"></small><label class="detail-item"><span class="detail-label">Source reference</span><textarea class="form-control" id="source_reference" maxlength="10000"></textarea></label><label class="detail-item"><span class="detail-label">Source link</span><input class="form-control" id="source_uri" type="url"></label><label class="detail-item"><span class="detail-label">Method</span><select required class="form-control" id="method"><option value="">Choose a method</option><option value="digitised">Digitised from published map</option><option value="imported">Imported from spatial dataset</option><option value="reconstructed">Reconstructed from published literature</option><option value="evidence">Reconstructed from archaeological evidence</option><option value="expert">Expert interpretation</option></select></label><label class="detail-item"><span class="detail-label">Uncertainty and limitations</span><textarea class="form-control" id="uncertainty_note" maxlength="10000"></textarea></label></fieldset><p id="state"></p><div class="extent-tools" hidden><button class="action-btn" id="save" type="submit">Save draft</button></div></form><section class="detail-item" id="savedSpatial" hidden><span class="detail-label">Spatial information (last saved revision)</span><div class="extent-history-field">Area: <span id="savedArea"></span></div><div>Perimeter: <span id="savedPerimeter"></span></div><div>Editable areas: <span id="savedParts"></span> · Excluded interiors: <span id="savedHoles"></span></div><details><summary>Reference datasets used</summary><div id="savedUsage"></div><small>Recorded editing operations, including inherited operations. Not proof that all reference coordinates remain in the current geometry.</small></details></section><div class="detail-item extent-attribution"><div class="extent-attribution-main"><span class="detail-label">Recorded by / date recorded</span><div id="attribution"></div><span class="detail-label">Last edited by / date</span><div id="lastEdit"></div></div><button id="history" class="icon-action-btn record-title-icon-btn" type="button" title="Revision history" aria-label="Revision history" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 1 2.64 6.36M3 5v7h7M12 7v5l3 2"/></svg></button></div><dialog id="historyDialog" aria-labelledby="historyHeading"><div class="extent-history-header"><h3 id="historyHeading">Revision history</h3><button id="closeHistory" type="button" class="action-btn">Close</button></div><div id="historyOutput" aria-live="polite"></div></dialog><dialog id="importPreviewDialog" aria-label="Preview spatial import"><form method="dialog"><h3>Preview spatial import</h3><p id="importPreviewText"></p><div class="extent-tool-row"><button value="import" class="action-btn primary">Use geometry</button><button value="cancel" class="action-btn">Cancel</button></div></form></dialog><dialog id="layerDialog"><form method="dialog"><h3>Select spatial layer</h3><select id="importLayer" aria-label="Spatial layer"></select><button value="import" class="action-btn">Import</button><button value="cancel" class="action-btn">Cancel</button></form></dialog><p id="message" role="status" aria-live="polite"></p><div id="review" hidden><textarea id="review_note"></textarea><button id="submit"></button><button id="approve"></button><button id="returnDraft"></button><button id="withdraw"></button></div></div></aside></main><p id="bootMessage" role="alert">Checking your account...</p><div id="toast" class="toast" hidden></div>
+<script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script><script src="js/shared.js"></script><script src="js/viewerDetailPanel.js"></script><script src="js/extentBasemaps.js"></script><script src="js/culturalPeriodExtents.js?v=20261208-17"></script><script src="js/otherWorkspaces.js?v=1" defer></script></body></html>

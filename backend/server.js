@@ -5,7 +5,9 @@ const compression = require("compression");
 const pgSession = require("connect-pg-simple")(session);
 const cors = require("cors");
 require("dotenv").config();
-
+// Explicit opt-in for local development only. Existing database configuration is retained.
+const extentLocal = process.env.CAAL_EXTENTS_LOCAL === "1" && process.env.NODE_ENV !== "production";
+const extentEnabled = process.env.CAAL_EXTENTS_DISABLED !== "1";
 const pool = require("./db");
 const sessionPool = require("./sessionDb");
 
@@ -43,7 +45,7 @@ app.use(cors({
 
 app.use(compression());
 
-app.use(express.json());
+app.use((req,res,next)=>express.json({limit:extentEnabled && req.path.startsWith("/api/cultural-period-extents/") ? "10mb" : "100kb"})(req,res,next));
 
 app.set("trust proxy", 1);
 
@@ -123,6 +125,7 @@ app.use("/api/records", recordsRoutes);
 app.use("/api", resourceSearchRoutes);
 app.use("/api", monumentsRoutes);
 app.use("/api/viewer", resourceViewerRoutes);
+if (extentEnabled) app.use("/api/cultural-period-extents", require("./culturalPeriodExtents"));
 app.use("/api/public-viewer", require("./publicViewerRoutes").createPublicRouter(require("./publicViewerDb")));
 
 // --------------------------------------------------------
@@ -137,6 +140,11 @@ app.get("/", (req, res, next) => {
   res.sendFile(path.join(appRoot, "public-viewer.html"));
 });
 
+app.use((req, res, next) => {
+  if (/^\/(backend|sql|node_modules)(\/|$)/i.test(req.path) || /\.env(?:$|[./])/i.test(req.path)) return res.sendStatus(404);
+  next();
+});
+app.get(["/cultural-period-extents.html","/cultural-period-extents.html/"], (req,res,next)=>{if(!extentEnabled)return res.sendStatus(404);if(!req.session?.appSession?.user?.user_id)return res.redirect("/index.html");require("./culturalPeriodExtents").authorise(req,res,err=>err?res.sendStatus(err.status||500):next());});
 app.use(express.static(appRoot));
 
 app.get("/", (req, res) => {
@@ -159,6 +167,6 @@ app.get("/monuments.html", (req, res) => {
 // --------------------------------------------------------
 // Start server
 // --------------------------------------------------------
-app.listen(PORT, "0.0.0.0", () => {
+app.listen(PORT, extentLocal ? "127.0.0.1" : "0.0.0.0", () => {
   console.log(`Server listening on port ${PORT}`);
 });

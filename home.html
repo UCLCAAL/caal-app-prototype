@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>CAAL Workspace</title>
   <link rel="stylesheet" href="style.css" />
+<link rel="stylesheet" href="other-workspaces.css?v=1">
 </head>
 <body data-page="home">
   <!-- =====================================
@@ -37,7 +38,8 @@
       >
         Viewer
       </a>
-    </nav>
+    <details class="extent-workspaces" id="otherWorkspaces" hidden><summary class="nav-link" aria-label="Other Workspaces">Other Workspaces <span aria-hidden="true">▾</span></summary><div class="extent-workspaces-menu"><a href="cultural-period-extents.html">Cultural Period Extents</a><span aria-hidden="true">|</span><span aria-disabled="true">RS Lines</span><span aria-hidden="true">|</span><span aria-disabled="true">RS Polygons</span><span aria-hidden="true">|</span><span aria-disabled="true">RS Groups</span></div></details>
+</nav>
 
     <div class="header-tools">
       <div class="signed-in-user-pill" id="signedInUserPill" hidden>
@@ -145,5 +147,6 @@
   </main>
 <script src="js/shared.js"></script>
 <script src="js/home.js"></script>
+<script src="js/otherWorkspaces.js?v=1" defer></script>
 </body>
 </html>

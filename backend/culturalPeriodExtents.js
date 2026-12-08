@@ -1,0 +1,191 @@
+const express = require('express');
+const pool = require('./db');
+const { buildSessionFromRow, resolveLabelWithFallback, normaliseLanguage } = require('./session');
+const router = express.Router();
+const fail = (status, message) => Object.assign(new Error(message), {status});
+const wrap = fn => (req,res,next) => Promise.resolve(fn(req,res,next)).catch(next);
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const converterEnabled = () => (process.env.NODE_ENV !== 'production' && process.env.CAAL_EXTENTS_LOCAL === '1') || process.env.CAAL_EXTENTS_ENABLE_CONVERTER === '1';
+async function authorise(req,res,next) {
+  res.set('Cache-Control','no-store');
+  const s=req.session?.appSession;
+  if(!s?.user?.user_id) throw fail(401,'Please sign in.');
+  const {rows}=await pool.query(`SELECT v.* FROM public.v_app_user_session_profile v WHERE v.user_id=$1 AND v.user_is_enabled=true AND v.workspace_is_enabled=true AND EXISTS (SELECT 1 FROM public.app_users u WHERE u.user_id=v.user_id AND u.is_enabled=true AND lower(btrim(u.workspace_code))='caal' AND u.access_level>=3)`,[s.user.user_id]);
+  const row=rows.find(r=>String(r.workspace_code).trim().toLowerCase()==='caal');
+  if(!row || String(s.user.workspace_code).trim().toLowerCase()!=='caal' || Number(row.access_level)<3) throw fail(403,'This workspace is available to CAAL team members with access level 3 or higher.');
+  const fresh=buildSessionFromRow(row);
+  req.actor=String(fresh.user.user_id);
+  req.reviewer=fresh.permissions.can_promote===true;
+  req.extentAdmin=req.reviewer;
+  if(req.method!=='GET' && req.method!=='HEAD') {
+    if(!req.is('application/json') || req.get('X-CAAL-Extent-Request')!=='1' || req.get('Sec-Fetch-Site')==='cross-site') throw fail(403,'Invalid request.');
+  }
+  next();
+}
+router.use(wrap(authorise));
+router.get('/access',(req,res)=>res.json({ok:true,converterEnabled:converterEnabled()}));
+// Bounded database work for the expensive spatial read and preview endpoints.
+let spatialActive=0;
+async function spatialQuery(sql,args){
+ if(spatialActive>=4)throw fail(429,'Spatial service is busy. Try again.');
+ spatialActive++;let c;
+ try{c=await pool.connect();await c.query('BEGIN');await c.query("SET LOCAL statement_timeout='12s'");const result=await c.query(sql,args);await c.query('COMMIT');return result;}
+ catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e.code==='57014')throw fail(503,'Spatial request timed out. Zoom in or try again.');throw e;}
+ finally{if(c)c.release();spatialActive--;}
+}
+// Fixed allowlist: never accept table names from the client.
+const referenceLayers = {
+  coast: {table:'ui.coastlines', line:'geom'},
+  regional: {table:'ui.admin_boundaries', line:'ST_Boundary(geom)'}
+};
+router.get('/reference-tile/:layer/:z/:x/:y',wrap(async(req,res)=>{
+  const layer=Object.hasOwn(referenceLayers,req.params.layer)?referenceLayers[req.params.layer]:null;
+  const [z,x,y]=['z','x','y'].map(k=>Number(req.params[k]));
+  if(!layer||![z,x,y].every(Number.isInteger)||z<4||z>22||x<0||y<0||x>=2**z||y>=2**z) throw fail(400,'Invalid reference tile.');
+  const {rows}=await spatialQuery(`WITH tile AS (SELECT ST_TileEnvelope($1,$2,$3) AS bounds), lines AS (
+    SELECT ST_AsMVTGeom(ST_Transform(${layer.line},3857),tile.bounds,4096,64,true) AS geom
+    FROM ${layer.table},tile WHERE geom && ST_Transform(ST_Expand(tile.bounds,(ST_XMax(tile.bounds)-ST_XMin(tile.bounds))/64),4326)
+  ) SELECT ST_AsMVT(lines,'reference',4096,'geom') AS tile FROM lines WHERE geom IS NOT NULL`,[z,x,y]);
+  res.set('Cache-Control','private, max-age=300');res.type('application/vnd.mapbox-vector-tile').send(rows[0].tile);
+}));
+router.get('/reference-snap/:layer',wrap(async(req,res)=>{
+  const layer=Object.hasOwn(referenceLayers,req.params.layer)?referenceLayers[req.params.layer]:null;
+  const b=['west','south','east','north'].map(k=>Number(req.query[k]));
+  if(!layer||!b.every(Number.isFinite)||b[0]<-180||b[2]>180||b[1]<-85.1||b[3]>85.1||b[0]>=b[2]||b[1]>=b[3]||b[2]-b[0]>15||b[3]-b[1]>15) throw fail(400,'Zoom in to load snapping references.');
+  const {rows}=await spatialQuery(`WITH box AS (SELECT ST_MakeEnvelope($1,$2,$3,$4,4326) AS g), parts AS (
+    SELECT ST_CollectionExtract(ST_Intersection(${layer.line},box.g),2) AS g FROM ${layer.table},box WHERE geom && box.g LIMIT 12001
+  ), stats AS (SELECT count(*) AS n,coalesce(sum(ST_NPoints(g)),0) AS points FROM parts)
+  SELECT n,points,CASE WHEN n<=12000 AND points<=100000 THEN (SELECT json_agg(ST_AsGeoJSON(g,15)::json) FROM parts WHERE NOT ST_IsEmpty(g)) END AS geometries FROM stats`,b);
+  if(Number(rows[0].n)>12000||Number(rows[0].points)>100000) throw fail(413,'Too many reference coordinates. Zoom in further.');
+  res.json({geometries:rows[0].geometries||[]});
+}));
+router.get('/concepts',wrap(async(req,res)=>{
+  const lang = normaliseLanguage(req.query.lang);
+  const {rows} = await pool.query('SELECT * FROM ui.v_lkp_cultural_periods_context ORDER BY sort_order NULLS LAST, concept_id');
+  res.json({converterEnabled:converterEnabled(),reviewer:req.reviewer,canEditAny:req.extentAdmin,actor:req.actor,concepts:rows.map(r=>({id:r.concept_id,parent:r.parent_id,label:resolveLabelWithFallback(r,lang,r.concept_id),labels:Object.fromEntries(['en','ru','zh','kk','ky','tg','tk','uz'].map(l=>[l,r[`label_${l}`] || r[`display_${l}`] || null])),selectable:r.is_selectable===true,date_range:r.date_range,start_year:r.date_from,end_year:r.date_to}))});
+}));
+const fields = `r.extent_id,r.revision,r.title,r.extent_type,r.start_year,r.end_year,r.date_range,r.source_reference,r.source_uri,r.method,r.uncertainty_note,r.review_status,r.editor_id,r.edited_at,r.review_note,r.editor_parts,r.reference_usage,ST_Area(r.geom::geography)/1000000 AS area_km2,ST_Perimeter(r.geom::geography)/1000 AS perimeter_km,ST_NumGeometries(r.geom) AS footprint_parts,ST_AsGeoJSON(r.geom,15)::json AS geometry`;
+router.get('/extents',wrap(async(req,res)=>{
+  const {rows} = await pool.query(`SELECT e.concept_id,e.created_by,e.created_at,(SELECT username FROM public.v_app_user_session_profile WHERE user_id::text=e.created_by LIMIT 1) AS creator_name,(SELECT username FROM public.v_app_user_session_profile WHERE user_id::text=r.editor_id LIMIT 1) AS editor_name,${fields} FROM cultural_period_extents.extents e JOIN LATERAL (SELECT * FROM cultural_period_extents.revisions WHERE extent_id=e.extent_id ORDER BY revision DESC LIMIT 1) r ON true WHERE ($1::text IS NULL OR e.concept_id=$1) ORDER BY r.edited_at DESC`,[req.query.concept_id||null]);
+  const approved = await pool.query(`SELECT concept_id,extent_id,created_by,created_at,revision,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,ST_AsGeoJSON(geom,15)::json AS geometry FROM cultural_period_extents.v_approved WHERE ($1::text IS NULL OR concept_id=$1)`,[req.query.concept_id||null]);
+  res.json({extents:rows,approved:approved.rows});
+}));
+router.get('/history/:id',wrap(async(req,res)=>{
+  if (!uuid.test(req.params.id)) throw fail(400,'Invalid extent.');
+  const {rows} = await pool.query(`SELECT ${fields},(SELECT username FROM public.v_app_user_session_profile WHERE user_id::text=r.editor_id LIMIT 1) AS editor_name FROM cultural_period_extents.revisions r JOIN cultural_period_extents.extents e USING(extent_id) WHERE e.extent_id=$1 ORDER BY revision DESC`,[req.params.id]);
+  if (!rows.length) throw fail(404,'Extent not found.');
+  res.json({history:rows});
+}));
+// Local spatial conversion, using a separately installed Python GIS environment.
+let conversionActive=false;
+router.post('/spatial-io',wrap(async(req,res)=>{
+  const b=req.body||{};
+  if(!converterEnabled())throw fail(503,'Additional spatial formats are not enabled on this server. Use GeoJSON.');
+  if(!['inspect','import','export'].includes(b.action)||!['geojson','kml','kmz','zip','gpkg'].includes(b.format))throw fail(400,'Unsupported spatial format.');
+  if(b.action==='export'){data({geometry:b.geometry,title:typeof b.title==='string'?b.title:'Extent',extent_type:'political_control',method:'imported'});}
+  else if(typeof b.file!=='string'||b.file.length>8*1024*1024)throw fail(400,'File exceeds 6 MB.');
+  if(conversionActive)throw fail(429,'Another spatial conversion is running. Try again.');
+  conversionActive=true;
+  try{const result=await new Promise((resolve,reject)=>{
+    const child=require('child_process').spawn(process.env.CAAL_EXTENTS_PYTHON||'python',['-I',require('path').join(__dirname,'extentSpatialIO.py')],{windowsHide:true,stdio:['pipe','pipe','pipe']});
+    let chunks=[],size=0;const timer=setTimeout(()=>{child.kill();reject(fail(400,'Spatial conversion timed out.'));},60000);
+    child.stdout.on('data',chunk=>{size+=chunk.length;if(size>12*1024*1024){child.kill();reject(fail(400,'Conversion output too large.'));}else chunks.push(chunk);});child.stderr.resume();child.stdin.on('error',()=>{});
+    child.on('error',()=>{clearTimeout(timer);reject(fail(503,'Spatial converter unavailable. Check the configured Python environment.'));});
+    child.on('close',()=>{clearTimeout(timer);try{const d=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(d.error)reject(fail(400,d.error));else resolve(d);}catch{reject(fail(503,'Spatial converter failed. Check Python GIS dependencies.'));}});
+    child.stdin.end(JSON.stringify(b));
+  });res.json(result);}finally{conversionActive=false;}
+}));
+function data(b){
+  const str=(k,max,required=false)=>{const v=b[k]??'';if(typeof v!=='string'||v.length>max||(required&&!v.trim()))throw fail(400,`Check ${k.replaceAll('_',' ')}.`);return v.trim();};
+  const year=k=>{const v=b[k];if(v==null||v==='')return null;if(!Number.isInteger(v)||v===0||Math.abs(v)>2147483647)throw fail(400,'Years must be whole signed numbers.');return v;};
+  const start=year('start_year'),end=year('end_year');if(start!==null&&end!==null&&start>end)throw fail(400,'Start year must not be after end year.');
+  const type=str('extent_type',50,true),method=str('method',50,true);
+  if(!['political_control','archaeological_distribution','cultural_influence','chronocultural_region','economic_interaction'].includes(type)||!['digitised','imported','reconstructed','evidence','expert'].includes(method))throw fail(400,'Choose an interpretation type and method.');
+  const uri=str('source_uri',2000);if(uri){try{if(!['http:','https:'].includes(new URL(uri).protocol))throw Error();}catch{throw fail(400,'Use an HTTP or HTTPS source link.');}}
+  const g=b.geometry;if(!g||!['Polygon','MultiPolygon'].includes(g.type)||!Array.isArray(g.coordinates))throw fail(400,'Draw or import polygon geometry.');
+  const polys=g.type==='Polygon'?[g.coordinates]:g.coordinates;let count=0;
+  if(!polys.length)throw fail(400,'Geometry is empty.');
+  if(polys.length>500)throw fail(400,'An extent may contain at most 500 polygon components.');
+  for(const p of polys){if(!Array.isArray(p)||!p.length)throw fail(400,'Invalid polygon.');for(const ring of p){if(!Array.isArray(ring)||ring.length<4)throw fail(400,'Each ring needs at least three vertices.');for(const pt of ring){if(!Array.isArray(pt)||pt.length!==2||!pt.every(Number.isFinite)||Math.abs(pt[0])>180||Math.abs(pt[1])>90||++count>50000)throw fail(400,'Invalid coordinates or too many vertices.');}if(ring[0][0]!==ring.at(-1)[0]||ring[0][1]!==ring.at(-1)[1])throw fail(400,'Polygon rings must be closed.');}}
+  return [JSON.stringify({type:'MultiPolygon',coordinates:polys}),str('title',300,true),type,start,end,str('source_reference',10000),uri||null,method,str('uncertainty_note',10000)];
+}
+// Geometry preview only: no persistent writes.
+async function partitionFootprint(db,json){
+ const q=await db.query(`WITH parts AS (SELECT ord, ST_SetSRID(ST_GeomFromGeoJSON(json_build_object('type','Polygon','coordinates',v)::text),4326) AS g FROM json_array_elements(($1::json)->'coordinates') WITH ORDINALITY AS x(v,ord)), checks AS (SELECT bool_and(ST_IsValid(g) AND NOT ST_IsEmpty(g)) AS valid FROM parts), overlap AS (SELECT EXISTS(SELECT 1 FROM parts a JOIN parts b ON a.ord<b.ord AND a.g && b.g WHERE ST_Relate(a.g,b.g,'T********')) AS bad), footprint AS (SELECT ST_Multi(ST_Union(g)) AS g FROM parts) SELECT checks.valid,overlap.bad,ST_IsValid(footprint.g) AS footprint_valid,ST_AsGeoJSON(footprint.g,15)::json AS geometry FROM checks,overlap,footprint`,[json]);
+ const r=q.rows[0];if(!r.valid||r.bad||!r.footprint_valid)throw fail(400,'Split parts must be individually valid and must not overlap. Adjust or merge the parts before saving.');return r.geometry;
+}
+router.post('/geometry-operation',wrap(async(req,res)=>{
+ const b=req.body||{},operation=b.operation;
+ if(!['split','merge','footprint'].includes(operation))throw fail(400,'Unknown geometry operation.');
+ const [json]=data({geometry:b.geometry,title:'Preview',extent_type:'political_control',method:'expert'});
+ const p=JSON.parse(json).coordinates;
+ if(operation==='footprint')return res.json({geometry:await partitionFootprint({query:spatialQuery},json)});
+ const valid=async g=>{const q=await spatialQuery('SELECT ST_IsValid(ST_SetSRID(ST_GeomFromGeoJSON($1),4326)) AS valid',[JSON.stringify(g)]);return q.rows[0].valid;};
+ const poly=i=>({type:'Polygon',coordinates:p[i]});
+ if(operation==='split'){
+  if(!Number.isInteger(b.index)||!p[b.index]||!Array.isArray(b.line)||b.line.length<2||b.line.length>1000||b.line.some(pt=>!Array.isArray(pt)||pt.length!==2||!pt.every(Number.isFinite)||Math.abs(pt[0])>180||Math.abs(pt[1])>90))throw fail(400,'Choose a polygon and draw a valid cut line.');
+  if(!await valid(poly(b.index)))throw fail(400,'The selected polygon is invalid.');
+  const q=await spatialQuery(`WITH inputs AS (SELECT ST_SetSRID(ST_GeomFromGeoJSON($1),4326) p, ST_SetSRID(ST_GeomFromGeoJSON($2),4326) l), parts AS (SELECT (ST_Dump(ST_CollectionExtract(ST_Split(p,l),3))).geom AS g FROM inputs) SELECT ST_AsGeoJSON(g,15)::json AS geometry FROM parts WHERE NOT ST_IsEmpty(g) AND ST_IsValid(g)`,[JSON.stringify(poly(b.index)),JSON.stringify({type:'LineString',coordinates:b.line})]);
+  if(q.rows.length<2)throw fail(400,'The cut did not split the polygon. Draw across the whole area.');
+  return res.json({parts:q.rows.map(x=>x.geometry.coordinates)});
+ }
+ const selected=b.selected;if(!Array.isArray(selected)||selected.length<2||new Set(selected).size!==selected.length||selected.some(i=>!Number.isInteger(i)||!p[i]))throw fail(400,'Select at least two distinct polygons.');
+ for(const i of selected)if(!await valid(poly(i)))throw fail(400,'A selected polygon is invalid.');
+ const q=await spatialQuery(`WITH g AS (SELECT ST_SetSRID(ST_GeomFromGeoJSON(value::text),4326) AS geom FROM json_array_elements($1::json)), u AS (SELECT ST_Union(geom) AS geom FROM g) SELECT ST_AsGeoJSON(geom,15)::json AS geometry, ST_GeometryType(geom) AS type FROM u`,[JSON.stringify(selected.map(poly))]);
+ if(q.rows[0].type!=='ST_Polygon')throw fail(400,'The selected polygons do not form one connected polygon.');
+ const coordinates=p.filter((_,i)=>!selected.includes(i));coordinates.push(q.rows[0].geometry.coordinates);const geometry={type:'MultiPolygon',coordinates};if(!await valid(geometry))await partitionFootprint({query:spatialQuery},JSON.stringify(geometry));res.json({geometry});
+}));
+
+router.post('/save',wrap(async(req,res)=>{
+  const b=req.body||{},action=b.action||'save';
+  if(!['save','restore'].includes(action))throw fail(400,'Unknown action.');
+  if(action==='restore'&&(!b.extent_id||!Number.isInteger(b.restore_revision)))throw fail(400,'Choose a saved revision.');
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');await client.query("SET LOCAL statement_timeout='20s'");await client.query("SET LOCAL lock_timeout='5s'");
+    let id=b.extent_id, current, dates, owner=req.actor;
+    if(id){
+      if(!uuid.test(id))throw fail(400,'Invalid extent.');
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text,0))',[id.toLowerCase()]);
+      const lock=await client.query('SELECT * FROM cultural_period_extents.extents WHERE extent_id=$1',[id]);
+      if(!lock.rows.length)throw fail(404,'Extent not found.');owner=lock.rows[0].created_by;
+      if(owner!==req.actor&&!req.extentAdmin)throw fail(404,'Extent not found.');
+      current=(await client.query(`SELECT ${fields} FROM cultural_period_extents.revisions r WHERE extent_id=$1 ORDER BY revision DESC LIMIT 1`,[id])).rows[0];
+      if(!current||b.expected_revision!==current.revision)throw fail(409,'Someone has changed this extent. Reload before editing.');
+    }else{
+      if(action!=='save')throw fail(400,'Save a draft first.');
+      const concept=await client.query('SELECT date_from,date_to,date_range FROM ui.v_lkp_cultural_periods_context WHERE concept_id::text=$1 AND is_selectable IS TRUE',[b.concept_id]);if(concept.rowCount!==1)throw fail(400,'Choose an available cultural period.');
+      dates=concept.rows[0];
+      id=(await client.query('INSERT INTO cultural_period_extents.extents(concept_id,created_by) VALUES($1,$2) RETURNING extent_id',[b.concept_id,req.actor])).rows[0].extent_id;
+    }
+    const status=current?.review_status;
+    const next='draft',note='';
+    if((owner!==req.actor&&!req.extentAdmin)||(status&&status!=='draft'))throw fail(403,'This extent cannot currently be edited.');
+    // Dates are captured from the vocabulary at creation and retained on later revisions.
+    const parseYear=v=>{if(v==null||String(v).trim()==='')return null; if(!/^-?\d+$/.test(String(v).trim()))throw fail(400,'The vocabulary contains an invalid year.');return Number(v);};
+    if(action==='restore'){
+      const old=(await client.query(`SELECT ${fields} FROM cultural_period_extents.revisions r WHERE extent_id=$1 AND revision=$2`,[id,b.restore_revision])).rows[0];
+      if(!old||old.revision===current.revision)throw fail(400,'Choose an earlier revision.');
+      await client.query(`INSERT INTO cultural_period_extents.revisions(extent_id,revision,geom,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,review_status,editor_id,review_note,editor_parts,reference_usage) SELECT extent_id,$3,geom,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,'draft',$4,$5,editor_parts,reference_usage FROM cultural_period_extents.revisions WHERE extent_id=$1 AND revision=$2`,[id,old.revision,current.revision+1,req.actor,`Restored from version ${old.revision}`]);
+      await client.query('COMMIT');return res.json({extent_id:id,revision:current.revision+1,review_status:'draft'});
+    }
+    const values=data({...b,start_year:current?current.start_year:parseYear(dates.date_from),end_year:current?current.end_year:parseYear(dates.date_to)});
+    values.splice(5,0,current?current.date_range:dates.date_range);
+    const rev=(current?.revision||0)+1;
+      const valid=await client.query(`SELECT ST_IsValid(g) AS valid, ST_IsValidReason(g) AS reason FROM (SELECT ST_SetSRID(ST_GeomFromGeoJSON($1),4326) AS g) q`,[values[0]]);
+      let parts=null; if(!valid.rows[0].valid){if(b.preserve_parts!==true)throw fail(400,`Invalid polygon: ${valid.rows[0].reason}`);parts=JSON.stringify(JSON.parse(values[0]).coordinates);values[0]=JSON.stringify(await partitionFootprint(client,values[0]));}
+      await client.query(`INSERT INTO cultural_period_extents.revisions(extent_id,revision,geom,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,review_status,editor_id,review_note,editor_parts,reference_usage) VALUES($1,$2,ST_SetSRID(ST_GeomFromGeoJSON($3),4326),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb)`,[id,rev,...values,next,req.actor,note,parts,JSON.stringify(validateUsage(b.reference_usage))]);
+    await client.query('COMMIT');res.json({extent_id:id,revision:rev,review_status:next});
+  }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
+}));
+router.use((err,req,res,next)=>{if(!err.status)console.error('Extent API:',err.code||err.message);res.status(err.status||500).json({error:err.status?err.message:'Could not complete the request. No changes were saved.'});});
+router.authorise=wrap(authorise);
+module.exports=router;
+function validateUsage(value){
+ if(value==null)return [];
+ if(!Array.isArray(value)||value.length>500)throw fail(400,'Too many reference sources.');
+ return value.map(x=>{
+ if(!x||typeof x.key!=='string'||!(/^(coast|regional|extent:[0-9a-f-]{36}:\d+)$/i.test(x.key))||!['snap','trace'].includes(x.operation))throw fail(400,'Invalid reference usage.');
+ return {key:x.key,operation:x.operation};
+ });
+}

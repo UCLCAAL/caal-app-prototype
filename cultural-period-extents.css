@@ -1,0 +1,158 @@
+/* Only extent-specific controls; layout, panels, cards and drawer use existing CSS. */
+#extentApp[hidden]{display:none} #extentApp #tree{margin-top:.7rem} #extentApp .extent-branch{padding-left:.85rem} #extentApp .extent-tree-label{background:none;border:0;text-align:left;flex:1;cursor:pointer;color:inherit;font:inherit;padding:.2rem} #extentApp .extent-selected{background:var(--accent-soft)} #extentApp #editFields{border:0;padding:0;margin:0;min-width:0;display:grid;gap:.6rem} #extentApp #editFields label{display:block} #extentApp #editFields input,#extentApp #editFields select,#extentApp #editFields textarea{width:100%;box-sizing:border-box} #extentApp .extent-years{display:grid;grid-template-columns:1fr 1fr;gap:.5rem} #extentApp .extent-tools{display:flex;flex-wrap:wrap;gap:.35rem;align-items:center;margin:.6rem 0} #extentApp #historyOutput,#extentApp #message{white-space:pre-wrap;overflow-wrap:anywhere} #extentApp .extent-vertex{width:14px;height:14px;background:#fff;border:2px solid #b45309;border-radius:50%;cursor:move} #extentApp .extent-mid{width:10px;height:10px;background:#fbbf24;border:1px solid #78350f;border-radius:50%;cursor:copy} #extentApp .extent-record-actions{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap} #extentApp #coords{float:right} #extentApp .result-card button{max-width:100%} #extentApp #typeFilters{display:flex;flex-wrap:wrap;gap:.35rem} #extentApp .extent-record-title{border:0;background:none;text-align:left;font:inherit;font-weight:600;cursor:pointer;color:inherit} #extentApp #editFields small{color:var(--muted)}
+#extentApp [hidden]{display:none!important}
+
+/* Geometry toolbar uses shared CAAL detail cards, form controls and action buttons. */
+#extentApp .extent-geometry-tools{display:grid;gap:.75rem;margin-bottom:.6rem;min-width:0}
+#extentApp .extent-tool-section{display:grid;gap:.45rem;min-width:0}
+#extentApp .extent-tool-section+.extent-tool-section{border-top:1px solid var(--border,#d9dfe0);padding-top:.75rem}
+#extentApp .extent-tool-heading{display:flex;align-items:center;justify-content:space-between;gap:.5rem;position:relative}
+#extentApp .extent-tool-heading strong{font-size:.9rem}
+#extentApp .extent-tool-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.35rem}
+#extentApp .extent-tool-row .action-btn{min-width:0;width:100%;padding:.45rem .25rem;font-size:.8rem;white-space:normal;line-height:1.2}
+#extentApp .extent-tool-row .action-btn[aria-pressed="true"]{background:var(--accent-soft,#e7efeb);border-color:var(--accent,#527368)}
+#extentApp .extent-tool-hint{margin:0;font-size:.8rem;color:var(--muted,#65727d)}
+#extentApp .extent-help summary{list-style:none;cursor:pointer;border:1px solid var(--border,#c8cfd4);border-radius:50%;width:1.4rem;height:1.4rem;display:grid;place-items:center;font-size:.85rem;color:var(--muted,#65727d)}
+#extentApp .extent-help summary::-webkit-details-marker{display:none}
+#extentApp .extent-help-text{position:absolute;right:0;top:100%;z-index:5;width:min(22rem,100%);box-sizing:border-box;padding:.65rem;background:var(--surface,#fff);border:1px solid #c8cfd4;border-radius:4px;box-shadow:0 3px 12px #0002;font-size:.82rem;line-height:1.45}
+#extentApp .extent-geometry-tools select,#extentApp .extent-geometry-tools input{width:100%;min-width:0;box-sizing:border-box;font-size:.85rem}
+
+#extentApp #tree{margin-top:0}
+#extentApp #typeFilters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.4rem;align-items:start}
+#extentApp #typeFilters .viewer-layer-check{width:100%;box-sizing:border-box;white-space:normal;min-width:0}
+#extentApp #typeFilters .viewer-layer-check:last-child{grid-column:1/-1;width:fit-content}
+#extentApp .extent-tree-label{padding:0;font-weight:inherit;min-width:0;overflow-wrap:anywhere}
+
+/* Extent-specific adaptations of existing record view/edit styling. */
+#extentApp #typeFilters{grid-template-columns:minmax(0,1fr)}
+#extentApp #typeFilters .viewer-layer-check,#extentApp #typeFilters .viewer-layer-check:last-child{width:fit-content;max-width:100%}
+#extentApp .extent-ownership{display:grid;gap:.5rem;padding-bottom:1rem;margin-bottom:1rem;border-bottom:1px solid var(--border,#dfe6e2)}
+#extentApp .extent-read-value{white-space:pre-wrap;overflow-wrap:anywhere}
+#extentApp .extent-view-mode #editFields>small:first-of-type{display:none}
+#extentApp #viewerDetailPane.extent-editing{background:#f4f8f6}
+#extentApp #viewerDetailPane.extent-editing .pane-header{background:#e8f0ec}
+#extentApp #viewerDetailPane.extent-editing .detail-item{background:transparent;border-color:#d5e2da;box-shadow:none}
+#extentApp #viewerDetailPane.extent-editing .form-control{background:#fff;border-color:var(--caal-edit-input-border);border-radius:var(--caal-control-radius)}
+#extentApp #viewerDetailPane.extent-editing .form-control:focus{border-color:var(--accent);outline:2px solid var(--accent);outline-offset:2px}
+#extentApp #periodFilterStrip{margin:.5rem 0}
+#extentApp .detail-action-bar{display:flex;flex-wrap:wrap;gap:.35rem}
+
+/* Record header uses the shared CAAL badge, copy and target controls. */
+#extentApp .extent-title-date{font-size:.8rem;color:var(--muted);margin:.25rem 0 0}
+#extentApp #historyDialog{font:inherit;color:inherit;background:var(--surface,#fff);border:1px solid var(--border,#d9dfe0);border-radius:8px;width:min(34rem,calc(100vw - 2rem));max-height:80vh;padding:0;box-shadow:0 10px 36px #0003;overflow:auto}
+#extentApp #historyDialog::backdrop{background:rgba(0,0,0,.25)}
+#extentApp .extent-history-header{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1rem;border-bottom:1px solid var(--border,#d9dfe0);position:sticky;top:0;background:var(--surface,#fff);z-index:1}
+#extentApp .extent-history-header h3{margin:0;font-size:1rem}
+#extentApp #historyOutput{display:grid;gap:.6rem;padding:1rem;white-space:normal;font:inherit}
+#extentApp .extent-history-card{display:grid;gap:.4rem}
+#extentApp .extent-history-row{display:flex;align-items:center;justify-content:space-between;gap:.5rem}
+#extentApp .extent-history-meta{font-size:.8rem;color:var(--muted)}
+#extentApp .extent-history-field{white-space:pre-wrap;overflow-wrap:anywhere}
+#extentApp .extent-attribution{display:flex;align-items:flex-start;justify-content:space-between;gap:.6rem}
+#extentApp .extent-attribution-main{min-width:0;overflow-wrap:anywhere}
+#extentApp .extent-attribution #history{flex:none}
+#extentApp .extent-result-actions{display:flex;align-items:center;gap:.35rem;flex:none;margin-left:auto}
+#extentApp .result-card-topline{display:flex;align-items:flex-start;gap:.4rem}
+#extentApp .extent-record-title{min-width:0;overflow-wrap:anywhere}
+#extentApp #state[hidden]{display:none}
+#extentApp #historyDialog{position:fixed;inset:auto 1rem 1rem auto;margin:0;z-index:1000;width:min(30rem,calc(100vw - 2rem));max-height:65vh}
+#extentApp .extent-history-row{flex-wrap:wrap}
+#extentApp #layerDialog{font:inherit;border:1px solid var(--border,#d9dfe0);border-radius:6px;padding:1rem}
+#extentApp #layerDialog form{display:grid;gap:.6rem}
+#extentApp #exportFormat{grid-column:span 2;min-width:0}
+#extentApp #importPreviewDialog{position:fixed;inset:auto 1rem 1rem auto;margin:0;z-index:1001;width:min(28rem,calc(100vw - 2rem));font:inherit;border:1px solid var(--border,#d9dfe0);border-radius:6px;padding:1rem;box-shadow:0 10px 36px #0003;background:var(--surface,#fff)}
+
+/* Compact drawing toolbar; shared action and target button styles retained. */
+#extentApp .extent-compact-draw,#extentApp .extent-compact-edit{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) 2.15rem;gap:.3rem;align-items:stretch}
+#extentApp .extent-compact-edit{grid-template-columns:repeat(2,minmax(0,1fr)) repeat(2,2.15rem)}
+#extentApp .extent-compact-actions,#extentApp .extent-io-row,#extentApp .extent-boundary-row{display:flex;align-items:center;gap:.35rem;flex-wrap:wrap}
+#extentApp .extent-compact-draw .action-btn,#extentApp .extent-compact-edit .action-btn,#extentApp .extent-compact-actions .action-btn,#extentApp .extent-io-row .action-btn{width:auto;min-width:0;font-size:.8rem;padding:.35rem .4rem;line-height:1.2;white-space:normal}
+#extentApp .extent-icon-tool{display:inline-flex;align-items:center;justify-content:center;width:2.15rem!important;min-height:2rem}
+#extentApp .extent-icon-tool svg{flex:none;pointer-events:none}
+#extentApp .extent-compact-draw button[aria-pressed=true],#extentApp .extent-compact-edit button[aria-pressed=true],#extentApp .extent-compact-actions button[aria-pressed=true]{background:var(--accent-soft,#e7efeb);border-color:var(--accent,#527368)}
+#extentApp .extent-boundary-row{flex-wrap:nowrap}
+#extentApp .extent-boundary-row select{flex:1;min-width:0;width:0}
+#extentApp .extent-boundary-row button{flex:none}
+#extentApp #spatialIO{margin-bottom:.6rem;gap:.5rem}
+#extentApp #spatialIO .extent-tool-section{gap:.3rem}
+#extentApp #exportFormat{width:auto;max-width:100%;min-width:0;flex:0 1 auto;font-size:.85rem}
+#extentApp #spatialIO #import{max-width:100%;font-size:.85rem}
+#extentApp .extent-map-guide{position:absolute;right:48px;top:10px;z-index:3;width:min(270px,calc(100% - 64px));box-sizing:border-box;padding:.65rem .75rem;background:#fff;color:#253238;border:1px solid #d5dcd8;border-radius:5px;box-shadow:0 2px 9px #0002;font:inherit;font-size:.82rem;line-height:1.4;overflow-wrap:anywhere}
+#extentApp .extent-map-guide-heading{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.25rem}
+#extentApp .extent-map-guide-heading button{background:none;border:0;color:inherit;cursor:pointer;font-size:1.2rem;line-height:1;padding:.1rem .3rem}
+
+/* Compact toggle tools */
+#extentApp .extent-compact-draw{grid-template-columns:minmax(0,1fr) 2.15rem minmax(0,1fr) 2.15rem}
+#extentApp .extent-compact-edit{grid-template-columns:2.15rem minmax(0,1fr) repeat(2,2.15rem)}
+#extentApp .extent-icon-tool[aria-pressed=true]{background:var(--accent-soft,#e7efeb);border-color:var(--accent,#527368)}
+
+/* Icon-led drawing tools; retain compact shared action styling. */
+#extentApp .extent-compact-draw{grid-template-columns:2.15rem 2.15rem max-content 2.15rem;justify-content:start}
+
+/* Compact geometry actions */
+#extentApp .extent-compact-draw,#extentApp .extent-compact-edit{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:.35rem}
+#extentApp .extent-boundary-row .extent-danger-tool{padding:.25rem;flex:none}
+#extentApp .extent-danger-tool{color:#a52727;border-color:#e4baba;background:#fff}
+#extentApp .extent-danger-tool:hover:not(:disabled){background:#fbecec;border-color:#a52727}
+#extentApp .extent-danger-tool:disabled{opacity:.4}
+#extentApp .extent-hover-label .maplibregl-popup-content{font:inherit;font-size:.8rem;padding:.35rem .55rem;pointer-events:none}
+#extentApp .extent-hover-label{pointer-events:none}
+
+.extent-snap-settings {position:relative;display:inline-block;align-self:center;}
+.extent-snap-settings summary {cursor:pointer;list-style:none;padding:5px;}
+.extent-snap-settings > div {position:absolute;right:0;top:100%;z-index:30;background:white;border:1px solid #cbd5d1;padding:10px;min-width:190px;box-shadow:0 2px 6px #0002;}
+.extent-snap-settings label {display:block;margin:5px 0;white-space:nowrap;}
+.extent-snap-settings input[type=number] {width:55px;}
+#referenceStatus {font-size:12px;color:#68736e;}
+
+/* Scoped settings override the shared geometry field width rules. */
+#extentApp .extent-snap-settings {position:relative; flex:0 0 auto; align-self:center;}
+#extentApp .extent-snap-settings > summary {display:flex;align-items:center;justify-content:center;min-height:2.15rem; padding:0 .4rem; border:1px solid #d6dde3;border-radius:4px;background:#fff;}
+#extentApp .extent-snap-settings > summary::-webkit-details-marker {display:none;}
+#extentApp .extent-snap-settings > div {box-sizing:border-box; width:14rem; min-width:0; max-width:calc(100vw - 2rem); padding:.65rem; border-radius:5px; color:var(--text); font-size:.85rem;}
+#extentApp #editFields .extent-snap-settings label {display:flex;align-items:center;gap:.5rem;white-space:normal;margin:.35rem 0;line-height:1.35;}
+#extentApp #editFields .extent-snap-settings input[type=checkbox] {width:auto;flex:0 0 auto;margin:0;}
+#extentApp #editFields .extent-snap-settings input[type=number] {width:3.5rem;flex:0 0 3.5rem;padding:.2rem .3rem;margin:0;}
+#extentApp .extent-snap-tolerance {border-top:1px solid #d6dde3;padding-top:.5rem;}
+.extent-workspaces {position:relative;}
+.extent-workspaces > summary {cursor:pointer;list-style:none;}
+.extent-workspaces > summary::-webkit-details-marker {display:none;}
+.extent-workspaces-menu {position:absolute; top:calc(100% + .3rem);right:0; z-index:100; display:flex;align-items:center;gap:.55rem;white-space:nowrap;background:#fff;border:1px solid #d6dde3;border-radius:4px;padding:.65rem .8rem;box-shadow:0 3px 12px #0002;font-size:.85rem;}
+.extent-workspaces:not([open]) .extent-workspaces-menu {display:none;}
+.extent-workspaces-menu a {color:var(--accent,#426b5d);text-decoration:none;}
+.extent-workspaces-menu [aria-disabled=true] {color:#8b9295;cursor:default;}
+
+#extentApp .extent-vertex.extent-snapped,#extentApp .extent-vertex.extent-trace-selected {background:#db2777;border-color:#be185d;}
+#extentApp #traceActions[hidden]{display:none;}
+#extentApp #traceActions{padding:.5rem 0;color:var(--muted);font-size:.85rem;}
+
+#extentApp .extent-snap-square{width:18px;height:18px;border:2px solid #db2777;box-sizing:border-box;pointer-events:none;z-index:5;background:transparent;}
+
+#extentApp #snapStatus{position:absolute;top:10px;left:10px;z-index:4;background:white;color:#425b51;border:1px solid #ccd8d1;border-radius:4px;padding:.4rem .65rem;max-width:calc(100% - 72px);font-size:.85rem;pointer-events:none;box-shadow:0 1px 5px #0002;}
+#extentApp #snapStatus[hidden]{display:none;}
+
+/* Keep trace confirmation with its map preview, independent of record panel width. */
+#extentApp #geometryMapGuide #traceActions{padding:.55rem 0 0;color:inherit;font-size:inherit}
+#extentApp .extent-trace-legend{display:grid;gap:.35rem;margin:0 0 .6rem}
+#extentApp .extent-trace-legend span{display:flex;align-items:center;gap:.5rem}
+#extentApp .extent-trace-swatch{display:inline-block;flex:0 0 26px;height:9px;border-radius:2px;position:relative}
+#extentApp .extent-trace-swatch.new-boundary{background:linear-gradient(transparent 3px,#db2777 3px,#db2777 6px,transparent 6px)}
+#extentApp .extent-trace-swatch.old-boundary{background:#64766b}
+#extentApp .extent-trace-swatch.old-boundary::after{content:'';position:absolute;left:2px;right:2px;top:3px;border-top:2px dashed white}
+#extentApp .extent-trace-buttons{display:flex;flex-wrap:wrap;gap:.4rem}
+#extentApp .extent-trace-buttons button{width:auto;font-size:inherit;padding:.4rem .6rem;white-space:normal}
+#extentApp #geometryMapGuide [hidden]{display:none!important}
+
+#geometryGuideText,#auxText {white-space:pre-line;line-height:1.55;}
+#auxChoices {display:grid;gap:5px;margin:6px 0;}
+.extent-map-label {pointer-events:none;font-size:12px;font-weight:600;color:#263d46;background:rgba(255,255,255,.86);padding:2px 5px;border-radius:3px;white-space:nowrap;}
+
+#extentApp .extent-tool-divider{align-self:stretch;width:1px;background:#ccd5d0;margin:0 .15rem;flex:none;}
+#extentApp .extent-import-row{display:flex;align-items:center;justify-content:space-between;gap:.4rem;}
+#extentApp .extent-import-label{font-size:.82rem;}
+#extentApp .extent-io-row .action-btn{font:inherit;padding:.5rem .8rem;min-height:2.3rem;white-space:nowrap;}
+#extentApp .extent-io-row select{width:auto;min-height:2.3rem;}
+
+#extentApp .extent-import-row input[type=file]{min-width:0;flex:1;width:auto;}
+#extentApp .extent-import-row .extent-help{flex:none;}
+#extentApp .extent-io-row .action-btn{height:auto;box-sizing:border-box;align-self:stretch;}

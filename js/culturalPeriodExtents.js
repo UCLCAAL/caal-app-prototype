@@ -1,0 +1,681 @@
+(() => {
+'use strict';
+const $=id=>document.getElementById(id), base='/api/cultural-period-extents';
+const types={political_control:'Political territory',archaeological_distribution:'Archaeological distribution',cultural_influence:'Cultural influence',chronocultural_region:'Chronocultural region',economic_interaction:'Economic and interaction sphere'};
+const selectedConcepts=new Set();
+const filters=new Set(Object.keys(types)), expanded=new Set(), hiddenRecords=new Set(); let drawer;
+const keys=['title','extent_type','start_year','end_year','source_reference','source_uri','method','uncertainty_note'];
+let partitionMode=false, referenceUsage=[], drawingUsage=[], lastSnapKey=null;
+const usageLabel=k=>k==='coast'?'OpenStreetMap coastlines (ODbL; snapshot date not recorded)':k==='regional'?'geoBoundaries CGAZ (ADM1 global composite)':k.replace('extent:','Extent revision: ');
+function addUsage(key,operation){if(key&&!referenceUsage.some(x=>x.key===key&&x.operation===operation))referenceUsage.push({key,operation});}
+function showSavedSpatial(r){const box=$('savedSpatial');box.hidden=!r; if(!r)return;const fmt=v=>v==null?'Not recorded':Number(v).toLocaleString('en-GB',{maximumFractionDigits:2});$('savedArea').textContent=fmt(r.area_km2)+' km²';$('savedPerimeter').textContent=fmt(r.perimeter_km)+' km';const parts=r.editor_parts||r.geometry.coordinates;$('savedParts').textContent=parts.length;$('savedHoles').textContent=parts.reduce((n,p)=>n+p.length-1,0);$('savedUsage').replaceChildren();for(const u of r.reference_usage||[])$('savedUsage').append(node('div',null,usageLabel(u.key)+' · '+(u.operation==='snap'?'Vertex snapping':'Boundary alignment')));if(!r.reference_usage?.length)$('savedUsage').textContent='No reference operations recorded.';}
+
+let editMode=false, canEditAny=false, session,actor,reviewer,concepts=[],period='',rows=[],approved=[],current=null,polys=[],map,dirty=false,busy=false,drawing=null,markers=[],editing=false,sites=[],siteToken=0,conceptToken=0,listToken=0;
+const clone=x=>JSON.parse(JSON.stringify(x));
+const statusLabel=v=>v?String(v).replace(/^./,c=>c.toUpperCase()):'Approved';
+const displayDate=v=>{if(!v)return 'Not recorded';const d=new Date(v);return Number.isNaN(d.getTime())?'Not recorded':d.toLocaleString('en-GB');};
+let historyRequest=0, overlays=new Map(), undo=[], redo=[], holeArea=null, importPending=false, moving=false, guideMode="", dismissedGuide="";
+const palette=['#7c3aed','#0284c7','#db2777','#16a34a','#eab308'];
+// Reference visibility is independent of the magnet. Snap only to visible targets.
+let traceLines=[], traceMode=false, traceFirst=null, traceOptions=[], traceChoice=0, snappedVertices=new Set(), traceDragTimer=null;
+let snapEnabled=false,snapGrid=new Map(),snapAbort=null,snapGeneration=0,snapTimer=null,snapReady=false;
+const refDefs=[{key:'coast',show:'showCoast',snap:'snapCoast'},{key:'regional',show:'showRegional',snap:'snapRegional'}];
+function refVisibility(){if(!map)return;for(const d of refDefs){if(map.getLayer('extent-ref-'+d.key))map.setLayoutProperty('extent-ref-'+d.key,'visibility',$(d.show).checked?'visible':'none');}for(const id of ['reference-fill','reference-line','extent-hover-refs'])if(map.getLayer(id))map.setLayoutProperty(id,'visibility',$('showOtherExtents').checked?'visible':'none');}
+function addReferenceLayers(){for(const d of refDefs){const id='extent-ref-'+d.key;if(!map.getSource(id)){map.addSource(id,{type:'vector',tiles:[location.origin+base+'/reference-tile/'+d.key+'/{z}/{x}/{y}'],minzoom:4,maxzoom:18,attribution:d.key==='coast'?'© OpenStreetMap contributors':'geoBoundaries CGAZ ADM1'});map.addLayer({id,type:'line',source:id,'source-layer':'reference',minzoom:4,paint:{'line-color':'#9ca3af','line-width':d.key==='coast'?0.8:1,'line-opacity':0.65,...(d.key==='regional'?{'line-dasharray':[3,2]}:{})}},'reference-fill');}}if(!map.getSource('snap-indicator')){map.addSource('snap-indicator',{type:'geojson',data:fc([])});map.addLayer({id:'snap-indicator',type:'circle',source:'snap-indicator',paint:{'circle-radius':5,'circle-color':'#ffffff','circle-opacity':0.3,'circle-stroke-color':'#db2777','circle-stroke-width':2}});}refVisibility();}
+function snapStatus(t){$('snapStatus').hidden=!snapEnabled||!editMode||!t;$('snapStatus').textContent=t;}
+function clearSnapIndicator(){snapMarker?.remove();snapMarker=null;source('snap-indicator',fc([]));}
+function invalidateSnap(){snapGeneration++;snapAbort?.abort();snapAbort=null;snapReady=false;snapGrid.clear();traceLines=[];clearSnapIndicator();if(traceMode){clearTimeout(traceDragTimer);traceOptions=[];traceChoice=0;drawTracePreview();}}
+function lineParts(g){if(!g)return [];if(g.type==='LineString')return [g.coordinates];if(g.type==='MultiLineString'||g.type==='Polygon')return g.coordinates;if(g.type==='MultiPolygon')return g.coordinates.flat();return [];}
+function makeSnapGrid(groups){const grid=new Map();let count=0;for(const group of groups)for(const line of group.lines){for(let i=1;i<line.length;i++){const a=map.project(line[i-1]),b=map.project(line[i]);if(Math.abs(a.x-b.x)>map.getCanvas().clientWidth*2)continue;const minX=Math.max(-32,Math.min(a.x,b.x)),maxX=Math.min(map.getCanvas().clientWidth+32,Math.max(a.x,b.x)),minY=Math.max(-32,Math.min(a.y,b.y)),maxY=Math.min(map.getCanvas().clientHeight+32,Math.max(a.y,b.y));if(minX>maxX||minY>maxY)continue;const seg=[a,b,group.key];for(let x=Math.floor(minX/32);x<=Math.floor(maxX/32);x++)for(let y=Math.floor(minY/32);y<=Math.floor(maxY/32);y++){if(++count>500000)throw Error('Too many visible segments. Zoom in further.');const k=x+','+y;if(!grid.has(k))grid.set(k,[]);grid.get(k).push(seg);}}}return grid;}
+function refreshSnap(){clearTimeout(snapTimer);invalidateSnap();if(!snapEnabled||!editMode||!map)return;snapStatus('Loading snapping references…');snapTimer=setTimeout(loadSnap,180);}
+async function loadSnap(){if(!snapEnabled||!editMode||!map)return;const token=++snapGeneration,controller=new AbortController();snapAbort=controller;try{const defs=refDefs.filter(d=>$(d.show).checked&&$(d.snap).checked);let lines=[],groups=[];if(defs.length){const b=map.getBounds(),w=b.getWest(),e=b.getEast(),south=Math.max(-85.1,b.getSouth()),north=Math.min(85.1,b.getNorth());if(map.getZoom()<5)throw Error('Zoom in to snap to reference lines.');if(e-w>15||north-south>15)throw Error('Zoom in to snap to reference lines.');if(w< -180||e>180)throw Error('Pan away from the antimeridian to snap to reference lines.');const q=new URLSearchParams({west:w,south,east:e,north});const results=await Promise.all(defs.map(async d=>{const r=await fetch(base+'/reference-snap/'+d.key+'?'+q,{credentials:'same-origin',signal:controller.signal});const data=await r.json();if(!r.ok)throw Error(data.error||'Reference loading failed.');return {key:d.key,lines:data.geometries.flatMap(lineParts)};}));groups=results;lines=results.flatMap(g=>g.lines);}if($('showOtherExtents').checked&&$('snapExtents').checked){for(const r of visibleRecords().filter(r=>!hiddenRecords.has(recordKey(r))&&r.extent_id!==current?.extent_id)){const parts=lineParts(r.geometry);groups.push({key:'extent:'+r.extent_id+':'+r.revision,lines:parts});lines.push(...parts);}}if(token!==snapGeneration)return;snapGrid=makeSnapGrid(groups);traceLines=groups;snapReady=true;snapStatus(snapGrid.size?'Snapping ready':'No visible snapping targets');if(traceMode){if(traceFirst!==null)previewTraceFrom(traceFirst);else autoTraceStart();}}catch(e){if(token===snapGeneration&&e.name!=='AbortError'){snapReady=false;snapStatus(e.message);}}}
+let lastSnapHit=false,snapMarker=null;
+function snapPosition(lngLat){lastSnapHit=false;lastSnapKey=null;if(!snapEnabled||!snapReady||!editMode)return lngLat;const p=map.project(lngLat),tol=Math.max(3,Math.min(25,Number($('snapTolerance').value)||10));let best=null,bestD=tol*tol;const seen=new Set();for(let x=Math.floor((p.x-tol)/32);x<=Math.floor((p.x+tol)/32);x++)for(let y=Math.floor((p.y-tol)/32);y<=Math.floor((p.y+tol)/32);y++)for(const seg of snapGrid.get(x+','+y)||[]){if(seen.has(seg))continue;seen.add(seg);const [a,b]=seg,dx=b.x-a.x,dy=b.y-a.y,t=Math.max(0,Math.min(1,((p.x-a.x)*dx+(p.y-a.y)*dy)/(dx*dx+dy*dy||1))),q={x:a.x+t*dx,y:a.y+t*dy},d=(p.x-q.x)**2+(p.y-q.y)**2;if(d<=bestD){bestD=d;best=q;lastSnapKey=seg[2];}}if(!best){clearSnapIndicator();return lngLat;}lastSnapHit=true;const result=map.unproject([best.x,best.y]);if(!snapMarker){const el=document.createElement('div');el.className='extent-snap-square';snapMarker=new maplibregl.Marker({element:el}).setLngLat(result).addTo(map);}else snapMarker.setLngLat(result);return result;}
+function bindReferenceControls(){for(const id of ['showCoast','showRegional','showOtherExtents'])$(id).onchange=()=>{refVisibility();refreshSnap();};for(const id of ['snapCoast','snapRegional','snapExtents'])$(id).onchange=refreshSnap;$('snapToggle').onclick=()=>{snapEnabled=!snapEnabled;$('snapToggle').setAttribute('aria-pressed',String(snapEnabled));$('snapEditToggle').setAttribute('aria-pressed',String(snapEnabled));if(!snapEnabled)cancelTrace();$('snapToggle').title=snapEnabled?'Disable snapping':'Enable snapping';$('snapToggle').setAttribute('aria-label',$('snapToggle').title);refreshSnap();if(!snapEnabled)snapStatus('');};$('snapTolerance').onchange=()=>{if(traceMode&&traceFirst!==null)previewTraceFrom(traceFirst);};$('snapEditToggle').onclick=()=>$('snapToggle').click();$('traceBoundary').onclick=toggleTrace;$('traceConfirm').onclick=applyTrace;$('traceCancel').onclick=()=>{cancelTrace();controls();};$('traceAlternative').onclick=()=>{traceChoice=(traceChoice+1)%traceOptions.length;drawTracePreview();};map.on('movestart',invalidateSnap);map.on('moveend',refreshSnap);map.on('resize',refreshSnap);map.on('mousemove',e=>{if(drawing)snapPosition(e.lngLat);else if(!editing)clearSnapIndicator();});map.getCanvas().addEventListener('mouseleave',clearSnapIndicator);map.on('error',e=>{if(e.sourceId?.startsWith('extent-ref-'))$('referenceStatus').textContent='Reference layer could not load.';});}
+// Trace an adjacent edge through exact connected reference vertices; never bridge gaps.
+function traceNearest(group,coord){const p=map.project(coord),tol=Math.max(3,Math.min(25,Number($('snapTolerance').value)||10));let best=null,dist=tol*tol;for(const line of group.lines)for(let k=1;k<line.length;k++){const a=map.project(line[k-1]),b=map.project(line[k]),dx=b.x-a.x,dy=b.y-a.y,t=Math.max(0,Math.min(1,((p.x-a.x)*dx+(p.y-a.y)*dy)/(dx*dx+dy*dy||1))),q={x:a.x+t*dx,y:a.y+t*dy},d=(q.x-p.x)**2+(q.y-p.y)**2;if(d<=dist){dist=d;const ll=map.unproject([q.x,q.y]);best={line,k,t,coord:t===0?line[k-1]:t===1?line[k]:[ll.lng,ll.lat],dist:d};}}return best;}
+function tracePaths(group,a,b){const nodes=new Map(),adj=new Map();const key=c=>c.map(v=>v.toFixed(12)).join(',');const add=(c,d)=>{const u=key(c),v=key(d);if(u===v)return;nodes.set(u,c);nodes.set(v,d);const p=map.project(c),q=map.project(d),w=Math.hypot(p.x-q.x,p.y-q.y);if(!adj.has(u))adj.set(u,new Map());if(!adj.has(v))adj.set(v,new Map());adj.get(u).set(v,w);adj.get(v).set(u,w);};for(const line of group.lines)for(let k=1;k<line.length;k++){const points=[{t:0,coord:line[k-1]},{t:1,coord:line[k]}];for(const hit of [a,b])if(hit.line===line&&hit.k===k)points.push(hit);points.sort((x,y)=>x.t-y.t);for(let j=1;j<points.length;j++)add(points[j-1].coord,points[j].coord);}const start=key(a.coord),end=key(b.coord);if(start===end)return [];
+ function shortest(block){const dist=new Map([[start,0]]),prev=new Map(),heap=[[0,start]];function push(item){let i=heap.length;heap.push(item);while(i){let p=(i-1)>>1;if(heap[p][0]<=item[0])break;heap[i]=heap[p];i=p;}heap[i]=item;}function pop(){const top=heap[0],last=heap.pop();if(heap.length){let i=0;while(i*2+1<heap.length){let j=i*2+1;if(j+1<heap.length&&heap[j+1][0]<heap[j][0])j++;if(heap[j][0]>=last[0])break;heap[i]=heap[j];i=j;}heap[i]=last;}return top;}while(heap.length){const [d,u]=pop();if(d!==dist.get(u))continue;if(u===end){let path=[u];while(path[0]!==start)path.unshift(prev.get(path[0]));return path;}for(const [v,w] of adj.get(u)||[]){if(block&&((u===block[0]&&v===block[1])||(v===block[0]&&u===block[1])))continue;const n=d+w;if(n<(dist.get(v)??Infinity)){dist.set(v,n);prev.set(v,u);push([n,v]);}}}return null;}
+ const first=shortest();if(!first)return [];const m=Math.floor((first.length-1)/2),alt=shortest([first[m],first[m+1]]);return [first,alt].filter(Boolean).map(path=>path.map(k=>nodes.get(k)));}
+function traceSpan(ring,choice){const n=ring.length-1, start=((choice.start%n)+n)%n;let end=((choice.end%n)+n)%n;if(end<=start+1e-8)end+=n;const at=t=>{const k=Math.floor(t), f=t-k,a=map.project(ring[k%n]),b=map.project(ring[(k+1)%n]);const q=map.unproject([a.x+(b.x-a.x)*f,a.y+(b.y-a.y)*f]);return [q.lng,q.lat];};const points=[at(start)];for(let k=Math.floor(start)+1;k<end-1e-8;k++)points.push(ring[k%n]);points.push(at(end));return points;}
+function traceLength(points){let sum=0;for(let i=1;i<points.length;i++){const a=map.project(points[i-1]),b=map.project(points[i]);sum+=Math.hypot(a.x-b.x,a.y-b.y);}return sum;}
+function localTraceChoices(ring,choices){const perimeter=traceLength(ring);return choices.map(c=>({...c,removed:traceSpan(ring,c)})).map(c=>({...c,removedLength:traceLength(c.removed),pathLength:traceLength(c.path)})).filter(c=>c.removedLength>0.1&&c.removedLength<perimeter/2-0.01).sort((a,b)=>a.removedLength-b.removedLength||a.pathLength-b.pathLength).slice(0,1);}
+function drawTracePreview(){const path=traceOptions[traceChoice]?.path;source('trace-preview',fc(path?[feature({type:'LineString',coordinates:path})]:[]));source('trace-removed',fc(path&&traceOptions[traceChoice].removed?[feature({type:'LineString',coordinates:traceOptions[traceChoice].removed})]:[]));for(const m of markers){const el=m.getElement();el.classList.toggle('extent-trace-selected',traceMode&&traceOptions.length>0&&el.dataset.vertex!==undefined&&traceFirst!==null&&[traceFirst,traceOptions[traceChoice]?.second].includes(Number(el.dataset.vertex)));}if(traceMode){updateGeometryGuide();}}
+function cancelTrace(){clearTimeout(traceDragTimer);traceMode=false;traceFirst=null;traceOptions=[];traceChoice=0;source('trace-preview',fc([]));source('trace-removed',fc([]));for(const m of markers){m.getElement().classList.remove('extent-trace-selected');if(m.getElement().dataset.vertex!==undefined)m.setDraggable(true);}if($('traceActions'))$('traceActions').hidden=true;}
+function syncTraceControls(){if(!$('traceBoundary'))return;$('snapEditToggle').disabled=!canEdit()||busy;$('traceBoundary').disabled=!canEdit()||busy||!!drawing||importPending||!$('ring').value;$('traceBoundary').setAttribute('aria-pressed',String(traceMode));if(traceMode){for(const id of ['saveTop','save','draw','drawHole','ring','vertices','deleteArea','undoGeometry','redoGeometry','moveArea','clearGeometry','import','exportGeometry'])$(id).disabled=true;}}
+function toggleTrace(){if(traceMode){cancelTrace();controls();return;}if(!canEdit()||drawing||busy)return;if(!snapEnabled)$('snapToggle').click();vertexEditor();if(!editing)return;traceMode=true;controls();autoTraceStart();}
+// Find the first genuine intersection in each direction around the polygon ring.
+// Use the same projected segments as vertex snapping, with no synthetic gap bridging.
+function traceCrossings(group,ring,k){
+ const n=ring.length-1, out=[], ref=[]; const points=ring.map(c=>map.project(c));
+ for(const line of group.lines)for(let h=1;h<line.length;h++){const a=map.project(line[h-1]),b=map.project(line[h]);ref.push({line,k:h,a,b,minX:Math.min(a.x,b.x),maxX:Math.max(a.x,b.x),minY:Math.min(a.y,b.y),maxY:Math.max(a.y,b.y)});}
+ const cross=(x,y,u,v)=>x*v-y*u;
+ for(const dir of [1,-1]){let found=null;for(let d=0;d<n&&!found;d++){
+  const edge=(dir===1?k+d:k-d-1+n*2)%n, a=points[edge],b=points[edge+1], dx=b.x-a.x,dy=b.y-a.y;
+  let best=Infinity;
+  for(const r of ref){if(r.minX>Math.max(a.x,b.x)||r.maxX<Math.min(a.x,b.x)||r.minY>Math.max(a.y,b.y)||r.maxY<Math.min(a.y,b.y))continue;
+   const ux=r.b.x-r.a.x,uy=r.b.y-r.a.y,den=cross(dx,dy,ux,uy);if(Math.abs(den)<1e-9)continue;
+   const t=cross(r.a.x-a.x,r.a.y-a.y,ux,uy)/den,v=cross(r.a.x-a.x,r.a.y-a.y,dx,dy)/den;
+   if(t< -1e-9||t>1+1e-9||v< -1e-9||v>1+1e-9)continue;
+   const tt=Math.max(0,Math.min(1,t)),vv=Math.max(0,Math.min(1,v)),dist=dir===1?tt:1-tt;
+   if(Math.hypot(r.a.x+vv*ux-points[k].x,r.a.y+vv*uy-points[k].y)<0.75)continue; if(dist>=best)continue;
+   const ll=map.unproject([r.a.x+vv*ux,r.a.y+vv*uy]);best=dist;
+   found={dir,pos:edge+tt,hit:{line:r.line,k:r.k,t:vv,coord:vv===0?r.line[r.k-1]:vv===1?r.line[r.k]:[ll.lng,ll.lat]}};
+  }
+ }if(found)out.push(found);}
+ return out;
+}
+const traceLabel=group=>group.key==='coast'?'Coastlines':group.key==='regional'?'Administrative boundaries':'Other extent';
+function previewTraceFrom(k,override=null){
+ if(!traceMode||!snapReady)return;const [i,j]=ringIndex(),original=polys[i]?.[j];if(!original||k>=original.length-1)return;
+ const ring=override?clone(original):original,n=ring.length-1;if(override){ring[k]=override;if(k===0)ring[n]=override;}
+ traceFirst=k;traceOptions=[];traceChoice=0;
+ for(const group of traceLines){const a=traceNearest(group,ring[k]);if(!a)continue;
+  // The start point is treated as snapped when finding the next crossing.
+  const snapped=clone(ring);snapped[k]=a.coord;if(k===0)snapped[n]=a.coord;
+  for(const c of traceCrossings(group,snapped,k)){for(const path of tracePaths(group,a,c.hit).slice(0,1)){
+   if(path.length<2)continue;traceOptions.push({path:c.dir===1?path:[...path].reverse(),start:c.dir===1?k:c.pos,end:c.dir===1?c.pos:k,key:group.key,label:traceLabel(group)+(c.dir===1?' · Forward':' · Backward')});
+  }}
+ }
+ traceOptions=localTraceChoices(ring,traceOptions);
+ drawTracePreview();
+}
+function traceClickedEdge(lngLat){if(!traceMode||!snapReady)return;const [i,j]=ringIndex(),ring=polys[i]?.[j];if(!ring)return;const n=ring.length-1,p=map.project(lngLat);let best=null,dist=14*14;for(let k=0;k<n;k++){const a=map.project(ring[k]),b=map.project(ring[k+1]),dx=b.x-a.x,dy=b.y-a.y,t=Math.max(0,Math.min(1,((p.x-a.x)*dx+(p.y-a.y)*dy)/(dx*dx+dy*dy||1))),q={x:a.x+t*dx,y:a.y+t*dy},d=(p.x-q.x)**2+(p.y-q.y)**2;if(d<dist){dist=d;best={k,t,q};}}if(!best)return;
+ const {k,t,q}=best;if(t<1e-6||t>1-1e-6){previewTraceFrom(t<.5?k:(k+1)%n);return;}const ll=map.unproject([q.x,q.y]),split=clone(ring);split.splice(k+1,0,[ll.lng,ll.lat]);const toOriginal=v=>v<=k?v:v<=k+1?k+(v-k)*t:v<=k+2?k+t+(v-k-1)*(1-t):v-1;const choices=[];
+ for(const group of traceLines){const crossings=traceCrossings(group,split,k+1),a=crossings.find(c=>c.dir===-1),b=crossings.find(c=>c.dir===1);if(!a||!b)continue;for(const path of tracePaths(group,a.hit,b.hit).slice(0,1))if(path.length>=2)choices.push({path,start:toOriginal(a.pos),end:toOriginal(b.pos),key:group.key,label:traceLabel(group)});}
+ traceFirst=null;traceOptions=localTraceChoices(ring,choices);traceChoice=0;drawTracePreview();if(!traceOptions.length)msg('No local connected crossing found on this section. Zoom in or choose another section.');}
+function autoTraceStart(){if(!traceMode||!snapReady)return;const [i,j]=ringIndex(),ring=polys[i]?.[j];if(!ring)return; // Avoid an expensive search over all vertices; prefer points already snapped in this session.
+ const k=ring.slice(0,-1).findIndex(c=>snappedVertices.has(c.join(',')));if(k>=0)previewTraceFrom(k);else drawTracePreview();}
+function chooseTraceVertex(k){if(!traceMode||!snapReady)return;const [i,j]=ringIndex(),ring=polys[i][j],n=ring.length-1;
+ if(traceFirst===null||traceFirst===k){previewTraceFrom(k);return;}
+ const aIndex=traceFirst,choices=[];for(const group of traceLines){const a=traceNearest(group,ring[aIndex]),b=traceNearest(group,ring[k]);if(!a||!b)continue;for(const path of tracePaths(group,a,b).slice(0,1)){if(path.length<2)continue;choices.push({path,start:aIndex,end:k,second:k,key:group.key,label:traceLabel(group)+' · Forward'},{path:[...path].reverse(),start:k,end:aIndex,second:k,key:group.key,label:traceLabel(group)+' · Backward'});}}
+ if(choices.length){traceOptions=localTraceChoices(ring,choices);traceChoice=0;drawTracePreview();}else previewTraceFrom(k);
+}
+function replaceTraceSpan(ring,choice){const n=ring.length-1, start=((choice.start%n)+n)%n;let end=((choice.end%n)+n)%n;if(end<=start+1e-8)end+=n;if(end-start>=n-1e-8)throw Error('Select a shorter boundary section.');const next=clone(choice.path);for(let k=Math.floor(end+1e-8)+1;k<start+n-1e-8;k++)next.push(ring[k%n]);const clean=next.filter((p,i)=>!i||p[0]!==next[i-1][0]||p[1]!==next[i-1][1]);if(clean.length>1&&clean[0].join(',')===clean.at(-1).join(','))clean.pop();if(clean.length<3)throw Error('The replacement would leave fewer than three vertices.');clean.push([...clean[0]]);return clean;}
+function applyTrace(){const choice=traceOptions[traceChoice];if(!traceMode||!choice||!canEdit()||busy)return;const [i,j]=ringIndex(),ring=polys[i][j],candidate=clone(polys);try{if(!localTraceChoices(ring,[choice]).length)throw Error('Select a shorter section of the boundary.');candidate[i][j]=replaceTraceSpan(ring,choice);validImport({type:'MultiPolygon',coordinates:candidate});}catch(e){msg(e.message);return;}checkpoint();polys=candidate;addUsage(choice.key,'trace');for(const c of choice.path)snappedVertices.add(c.join(','));cancelTrace();render();mark();vertexEditor();msg('Reference line copied. Review the geometry before saving.');}
+function checkpoint(){undo.push({polys:clone(polys),usage:clone(referenceUsage),partitionMode});if(undo.length>30)undo.shift();redo=[];}
+function travel(from,to){snappedVertices.clear();if(!canEdit()||drawing||busy||importPending||!from.length)return;clearMarkers();to.push({polys:clone(polys),usage:clone(referenceUsage),partitionMode});const snapshot=from.pop();polys=snapshot.polys;referenceUsage=snapshot.usage;partitionMode=snapshot.partitionMode;refreshRings();render();mark();}
+function startDraw(hole=false){if(auxMode)return;if(snapEnabled&&!snapReady)refreshSnap();if(!canEdit()||busy||drawing||importPending)return;clearMarkers();holeArea=hole?ringIndex()[0]:null;drawing=[];drawingUsage=[];map.getCanvas().style.cursor='crosshair';controls();}
+function historyLayer(){source('extent-history',fc([...overlays.values()].map(r=>feature(r.geometry,{color:r.color,version:r.revision}))));}
+function clearOverlays(){overlays.clear();historyLayer();$('clearHistoryMap').hidden=true;}
+function downloadFile(data,name,type){const url=URL.createObjectURL(new Blob([data],{type}));const a=node('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+async function exportGeometry(){if(!polys.length||busy||drawing)return;const format=$('exportFormat').value;const raw={type:'MultiPolygon',coordinates:clone(polys)};const geometry=partitionMode?(await api('/geometry-operation',{operation:'footprint',geometry:raw})).geometry:raw;const title=$('title').value||'extent';const name=title.replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,80)||'extent';if(format==='geojson'){downloadFile(JSON.stringify(feature(geometry,{title,concept_id:period,extent_id:current?.extent_id,revision:current?.revision}),null,2),name+'.geojson','application/geo+json');return;}const d=await api('/spatial-io',{action:'export',format,geometry,title});downloadFile(Uint8Array.from(atob(d.file),c=>c.charCodeAt(0)),name+'.'+format,'application/octet-stream');}
+async function restoreRevision(r){if(!current||!mayEdit()||editMode||busy||!confirm(`Restore version ${r.revision} as a new draft? All existing revisions will be retained.`))return;busy=true;controls();try{const d=await api('/save',{action:'restore',extent_id:current.extent_id,expected_revision:current.revision,restore_revision:r.revision});closeHistory();await loadList(d.extent_id);msg(`Restored version ${r.revision} as version ${d.revision}.`);}finally{busy=false;controls();}}
+
+function closeHistory(){historyRequest++;if($('historyDialog').open)$('historyDialog').close();}
+function renderHistory(entries){const out=$('historyOutput');out.replaceChildren();if(!entries.length){out.append(node('p',null,'No revisions found.'));return;}for(const r of entries){const card=node('section','detail-item extent-history-card');const header=node('div','extent-history-row');header.append(node('strong',null,`Version ${r.revision}`),node('span','record-status-badge '+(r.review_status==='draft'||r.review_status==='approved'?'record-status-editable':'record-status-readonly'),statusLabel(r.review_status)));card.append(header,node('div','extent-history-meta',displayDate(r.edited_at)+' · '+(r.editor_name||r.editor_id||'Unknown')),node('div',null,r.title||'Untitled extent'));for(const [label,value] of [['Dates',r.date_range||`${r.start_year??'Unknown'} to ${r.end_year??'Unknown'}`],['Source',r.source_reference],['Review note',r.review_note],['Reference operations',(r.reference_usage||[]).map(u=>usageLabel(u.key)+' · '+u.operation).join('; ')]]){if(value){const field=node('div','extent-history-field');field.append(node('span','detail-label',label),node('div',null,value));card.append(field);}}const tools=node('div','extent-history-row');const label=node('label','browse-checkbox'),cb=node('input');cb.type='checkbox';cb.checked=overlays.has(r.revision);const color=palette[(r.revision-1)%palette.length];const swatch=node('span');swatch.style.cssText=`display:inline-block;width:12px;height:12px;background:${color}`;label.append(cb,swatch,document.createTextNode(' Show on map'));cb.onchange=()=>{if(cb.checked)overlays.set(r.revision,{...r,color});else overlays.delete(r.revision);historyLayer();$('clearHistoryMap').hidden=!overlays.size;};const target=node('button','icon-action-btn record-title-icon-btn');target.type='button';target.title='Centre on revision';target.innerHTML=window.svgTargetIcon();target.onclick=()=>{cb.checked=true;cb.onchange();fit(r.geometry.coordinates);};tools.append(label,target);if(mayEdit()&&r.revision!==current.revision){const restore=node('button','action-btn','Restore as new draft');restore.type='button';restore.onclick=safe(()=>restoreRevision(r));tools.append(restore);}card.append(tools);out.append(card);}}
+const msg=t=>{$('message').textContent=t;$('browseMessage').textContent=t;};
+const fc=features=>({type:'FeatureCollection',features});
+const feature=(geometry,properties={})=>({type:'Feature',geometry,properties});
+async function api(path,body){const r=await fetch(base+path,{credentials:'same-origin',...(body?{method:'POST',headers:{'Content-Type':'application/json','X-CAAL-Extent-Request':'1'},body:JSON.stringify(body)}:{})});const d=await r.json();if(!r.ok)throw Error(d.error||'Request failed.');return d;}
+const mayEdit=()=>!!period&&(!current||(!current.referenceOnly&&(current.created_by===actor||canEditAny)&&current.review_status==='draft'));
+const canEdit=()=>editMode&&mayEdit();
+const mark=()=>{dirty=true;controls();};
+const discard=()=>!(dirty||drawing)||confirm('Discard unsaved changes?');
+function updateGeometryGuide(){
+ if(traceMode){const panel=$('geometryMapGuide'),hasPreview=!!traceOptions[traceChoice]?.path;panel.hidden=false;$('geometryGuideTitle').textContent=hasPreview?'Confirm boundary change':'Align boundary';$('geometryGuideText').textContent=hasPreview?'Review the highlighted change or drag a vertex to adjust it.':!snapReady?'Wait for reference lines to load. Zoom in if necessary.':traceFirst===null?'Click the orange edge you want to align, or drag a white point onto a reference line.\nYellow points add vertices.':'No local connected crossing found. Click the orange section or move a point onto the reference line.';$('traceActions').hidden=false;$('traceRouteLabel').hidden=!hasPreview;$('traceConfirm').hidden=!hasPreview;$('traceConfirm').disabled=!hasPreview||busy;$('traceAlternative').hidden=true;$('dismissGeometryGuide').setAttribute('aria-label','Cancel boundary alignment');$('dismissGeometryGuide').title='Cancel boundary alignment';return;}
+ $('traceActions').hidden=true;$('dismissGeometryGuide').setAttribute('aria-label','Dismiss geometry instructions');$('dismissGeometryGuide').title='Dismiss instructions';
+ const mode=drawing?(holeArea===null?'draw':'hole'):moving?'move':editing?'vertices':'';
+ if(mode!==guideMode){guideMode=mode;dismissedGuide='';}
+ const panel=$('geometryMapGuide');panel.hidden=!mode||dismissedGuide===mode||!editMode;
+ if(panel.hidden)return;
+ $('geometryGuideTitle').textContent={draw:'Draw area',hole:'Draw excluded area',move:'Move area',vertices:'Edit boundary'}[mode];
+ const text=drawing?`${drawing.length} points placed. Click the map to add points${mode==='hole'?' inside the selected polygon':''}. ${drawing.length<3?'At least three are required. Click the active icon again to cancel.':(mode==='hole'?'Click the excluded-area icon again to finish.':'Click Finish area when ready.')} Undo point removes the last point.`:moving?'Drag the highlighted handle to move the entire selected polygon, including its holes. Click Move area again to stop.':'Drag white points to move them. Click yellow midpoint markers to add points. Alt-click a white point to remove it. Click the boundary editing icon again when done.';
+ if($('geometryGuideText').textContent!==text)$('geometryGuideText').textContent=text.replace(/\. (?=[A-Z])/g,'.\n');
+}
+function controls(){if(!editMode&&snapEnabled){snapEnabled=false;invalidateSnap();snapStatus('');$('snapToggle').setAttribute('aria-pressed','false');$('snapEditToggle').setAttribute('aria-pressed','false');$('snapToggle').title='Enable snapping';$('snapToggle').setAttribute('aria-label','Enable snapping');}const editable=canEdit()&&!busy&&!importPending;const active=!!drawing;
+ $('viewerDetailPane').classList.toggle('extent-editing',editMode); $('editRecord').hidden=editMode||!current||!mayEdit(); $('editRecord').disabled=busy; $('saveTop').hidden=!editMode; $('saveTop').disabled=!editable||active; $('cancelEdit').hidden=!editMode; $('cancelEdit').disabled=busy; $('closeRecord').hidden=editMode; $('targetExtent').disabled=!polys.length||active||busy; $('metadata').classList.toggle('extent-view-mode',!editMode);
+ for(const k of keys){const input=$(k);let out=input.parentElement.querySelector('.extent-read-value');if(!out){out=node('div','extent-read-value');input.after(out);}out.hidden=editMode;input.hidden=!editMode;out.textContent=(input.tagName==='SELECT'?input.selectedOptions[0]?.value?input.selectedOptions[0].textContent:'':input.value)||'None recorded';}
+ $('recordHeading').textContent=current?.title||'New extent'; $('recordSubtitle').textContent=current?.concept_id||period||''; $('copyConceptId').hidden=!$('recordSubtitle').textContent; $('copyConceptId').dataset.copyValue=$('recordSubtitle').textContent; $('recordEditedAt').textContent=current?`Last edited: ${displayDate(current.edited_at)}`:''; $('recordStatusBadge').hidden=!current; $('recordStatusBadge').textContent=current?statusLabel(current.review_status):''; $('recordStatusBadge').classList.toggle('record-status-editable',!!current&&(!current.review_status||['draft','approved'].includes(current.review_status))); $('recordStatusBadge').classList.toggle('record-status-readonly',!!current&&!['draft','approved',undefined,null].includes(current.review_status));
+ $('editFields').disabled=!editable; $('editTools').hidden=!editMode;$('importControls').hidden=!editMode;$('spatialIOHeading').textContent=editMode?'Import / export geometry':'Export geometry';$('spatialIO').hidden=!current&&!editMode;for(const id of ['draw','import','vertices','deleteArea','save'])$(id).disabled=!editable||active;
+ const hasBoundary=!!$('ring').value;
+ $('undoGeometry').disabled=!editable||active||!undo.length;$('redoGeometry').disabled=!editable||active||!redo.length;$('undoPoint').disabled=!editable||!active||!drawing.length;$('drawHole').disabled=!editable||active||!hasBoundary;$('moveArea').disabled=!editable||active||!hasBoundary;$('duplicateGeometry').hidden=!current||editMode;$('duplicateGeometry').disabled=busy;$('exportGeometry').disabled=!polys.length||active||busy||importPending;$('exportFormat').disabled=$('exportGeometry').disabled;$('clearGeometry').disabled=!editable||active||!polys.length;
+ $('ring').disabled=!editable||active||!hasBoundary;
+ $('vertices').disabled=!editable||active||!hasBoundary;
+ $('deleteArea').disabled=!editable||active||!hasBoundary;
+ $('fit').disabled=!polys.length||active||busy;
+ $('vertices').title=editing&&!moving?'Finish boundary editing':'Edit boundary';$('vertices').setAttribute('aria-label',$('vertices').title);$('moveArea').setAttribute('aria-pressed',String(moving));$('moveArea').title=moving?'Stop moving area':'Move area';$('moveArea').setAttribute('aria-label',$('moveArea').title);
+ $('vertices').setAttribute('aria-pressed',String(editing&&!moving));$('draw').setAttribute('aria-pressed',String(active&&holeArea===null));$('drawHole').setAttribute('aria-pressed',String(active&&holeArea!==null));
+ $('deleteArea').title=hasBoundary&&ringIndex()[1]?'Fill selected hole':'Delete selected polygon';$('deleteArea').setAttribute('aria-label',$('deleteArea').title);
+ $('drawHint').hidden=!active;$('drawHint').textContent=active?`${holeArea===null?'New area':'Excluded area'}: ${drawing.length} points placed. ${drawing.length<3?'Click the active icon again to cancel.':(holeArea===null?'Click the active polygon icon again to finish.':'Click the excluded-area icon again to finish.')}`:'Draw a new geographical area on the map.';
+ $('editHint').textContent=moving?'Drag the map handle to move the area.':editing?'Editing selected boundary.':hasBoundary?`${polys.length} ${polys.length===1?'area':'areas'} · ${polys.reduce((n,p)=>n+p.length-1,0)} excluded interiors. Select a boundary to edit.`:'Draw or import an area to begin editing.';
+ $('draw').title=active&&holeArea===null?(drawing.length<3?'Cancel unfinished polygon':'Finish the new polygon'):'Draw a new polygon';$('draw').setAttribute('aria-label',$('draw').title);$('draw').disabled=!editable||(active&&holeArea!==null);$('drawHole').title=active&&holeArea!==null?(drawing.length<3?'Cancel unfinished exclusion':'Finish excluded area'):'Draw excluded area';$('drawHole').setAttribute('aria-label',$('drawHole').title);$('drawHole').disabled=!editable||(active?holeArea===null:!hasBoundary);$('cancelDraw').disabled=!editable||!active;
+ $('submit').disabled=busy||dirty||!current||current.created_by!==actor||current.review_status!=='draft';
+ $('newExtent').disabled=busy||!concepts.find(c=>c.id===period)?.selectable;$('openExtent').disabled=true;$('history').hidden=!current; $('history').disabled=busy||!current||current.referenceOnly||editMode;
+ $('period').disabled=busy;$('search').disabled=busy;$('existing').disabled=busy;
+ const review=reviewer&&current&&current.created_by!==actor&&!current.referenceOnly&&!dirty;$('review').hidden=true;
+ $('approve').disabled=busy||!review||current.review_status!=='submitted';$('returnDraft').disabled=$('approve').disabled;$('withdraw').disabled=busy||!review||current.review_status!=='approved';
+ syncTraceControls();syncAuxControls();$('mapStatusLine').textContent=active?'Drawing: click the map to add vertices, then finish using the active drawing tool.':dirty?'Unsaved changes.':`${visibleRecords().length} matching extent records.`; $('state').textContent=dirty?'Unsaved changes':'';$('state').hidden=!dirty;updateGeometryGuide();
+}
+function source(id,data){map?.getSource(id)?.setData(data);}
+function hoverParts(coordinates,title){return coordinates.flatMap((p,i)=>[feature({type:'Polygon',coordinates:p},{label:`${title} · Area ${i+1}`}),...p.slice(1).map((r,j)=>feature({type:'Polygon',coordinates:[r]},{label:`${title} · Area ${i+1} · Excluded interior ${j+1}`}))]);}
+function render(){refreshExtentLabels();source('extent-current',fc(polys.length&&(editMode||!current||(visibleRecords().some(r=>recordKey(r)===recordKey(current))&&!hiddenRecords.has(recordKey(current))))?polys.map(p=>feature({type:'Polygon',coordinates:p})):[]));source('extent-drawing',fc(drawing?.length>=2?[feature({type:'LineString',coordinates:drawing})]:[]));source('extent-refs',fc(visibleRecords().filter(r=>!hiddenRecords.has(recordKey(r))&&!(current&&r.extent_id===current.extent_id&&r.revision===current.revision)).map(r=>feature(r.geometry,{title:r.title,key:recordKey(r),type:r.extent_type}))));source('extent-sites',fc($('sites').checked?sites:[]));const currentVisible=polys.length&&(editMode||!current||(visibleRecords().some(r=>recordKey(r)===recordKey(current))&&!hiddenRecords.has(recordKey(current))));source('extent-hover-refs',fc(visibleRecords().filter(r=>!hiddenRecords.has(recordKey(r))&&!(current&&r.extent_id===current.extent_id&&r.revision===current.revision)).flatMap(r=>hoverParts(r.geometry.coordinates,r.title||'Extent'))));source('extent-hover-current',fc(currentVisible?hoverParts(polys,current?.title||'New extent'):[]));}
+function layers(){if(map.getSource('extent-current'))return;for(const id of ['extent-refs','extent-current','extent-drawing','extent-sites','extent-history','extent-import-preview','extent-hover-refs','extent-hover-current'])map.addSource(id,{type:'geojson',data:fc([])});
+ map.addLayer({id:'reference-fill',type:'fill',source:'extent-refs',paint:{'fill-color':['match',['get','type'],'political_control','#865caa','archaeological_distribution','#367d9a','cultural_influence','#43866c','chronocultural_region','#aa8142','economic_interaction','#a8646c','#64748b'],'fill-opacity':0.22}});map.addLayer({id:'reference-line',type:'line',source:'extent-refs',paint:{'line-color':'#456b61','line-width':2,'line-dasharray':[2,2]}});
+ map.addLayer({id:'current-fill',type:'fill',source:'extent-current',paint:{'fill-color':'#f59e0b','fill-opacity':0.24}});map.addLayer({id:'current-line',type:'line',source:'extent-current',paint:{'line-color':'#b45309','line-width':2.5}});map.addLayer({id:'drawing-line',type:'line',source:'extent-drawing',paint:{'line-color':'#b45309','line-width':3}});map.addLayer({id:'history-fill',type:'fill',source:'extent-history',paint:{'fill-color':['get','color'],'fill-opacity':0.12}});map.addLayer({id:'history-line',type:'line',source:'extent-history',paint:{'line-color':['get','color'],'line-width':3,'line-dasharray':[3,2]}});historyLayer();map.addLayer({id:'import-preview-fill',type:'fill',source:'extent-import-preview',paint:{'fill-color':'#0ea5e9','fill-opacity':0.18}});map.addLayer({id:'import-preview-line',type:'line',source:'extent-import-preview',paint:{'line-color':'#0ea5e9','line-width':3,'line-dasharray':[2,2]}});map.addLayer({id:'sites-layer',type:'circle',source:'extent-sites',paint:{'circle-color':'#2563eb','circle-radius':3,'circle-stroke-color':'white','circle-stroke-width':0.7}});for(const id of ['extent-hover-refs','extent-hover-current'])map.addLayer({id,type:'fill',source:id,paint:{'fill-color':'#000','fill-opacity':0}});map.addSource('trace-removed',{type:'geojson',data:fc([])});map.addLayer({id:'trace-removed',type:'line',source:'trace-removed',paint:{'line-color':'#fff','line-width':4,'line-dasharray':[2,2]}});map.addSource('trace-preview',{type:'geojson',data:fc([])});map.addLayer({id:'trace-preview',type:'line',source:'trace-preview',paint:{'line-color':'#db2777','line-width':4}});render();addReferenceLayers();refreshSnap();}
+function clearMarkers(){cancelTrace();clearSnapIndicator();markers.forEach(m=>m.remove());markers=[];editing=false;moving=false;}
+function refreshRings(){const prior=$('ring').value;$('ring').replaceChildren();polys.forEach((p,i)=>p.forEach((r,j)=>{$('ring').add(new Option(`Area ${i+1} – ${j?`Excluded interior ${j}`:'Outer boundary'}`,`${i}:${j}`));}));if(!polys.length)$('ring').add(new Option('No geometry yet',''));if([...$('ring').options].some(o=>o.value===prior))$('ring').value=prior;}
+function ringIndex(){return $('ring').value.split(':').map(Number);}
+function vertexEditor(keepTrace=false){if(auxMode)return;const wasTrace=keepTrace&&traceMode, prior=traceFirst;clearMarkers();if(!canEdit()||busy||drawing||!$('ring').value)return;const [i,j]=ringIndex(),ring=polys[i]?.[j];if(!ring)return;if(ring.length>1001){msg('This ring has more than 1,000 vertices. Use an external GIS and reimport it.');return;}editing=true;if(wasTrace){traceMode=true;traceFirst=prior;}controls();
+ const update=()=>{render();mark();};
+ for(let k=0;k<ring.length-1;k++){const el=document.createElement('div');el.className='extent-vertex';el.dataset.vertex=String(k);el.classList.toggle('extent-snapped',snappedVertices.has(ring[k].join(',')));el.title='Drag to move; Alt-click to remove';const m=new maplibregl.Marker({element:el,draggable:true}).setLngLat(ring[k]).addTo(map);markers.push(m);m.on('drag',()=>{const p=snapPosition(m.getLngLat());el.classList.toggle('extent-snapped',lastSnapHit);if(traceMode){traceFirst=k;traceOptions=[];traceChoice=0;source('trace-preview',fc([]));source('trace-removed',fc([]));updateGeometryGuide();clearTimeout(traceDragTimer);if(lastSnapHit){const c=[p.wrap().lng,p.lat];traceDragTimer=setTimeout(()=>previewTraceFrom(k,c),180);}}});m.on('dragend',()=>{clearTimeout(traceDragTimer);const wasTrace=traceMode;checkpoint();const p=snapPosition(m.getLngLat());snappedVertices.delete(ring[k].join(','));ring[k]=[p.wrap().lng,p.lat];if(lastSnapHit){snappedVertices.add(ring[k].join(','));addUsage(lastSnapKey,'snap');}if(k===0)ring[ring.length-1]=[...ring[0]];if(wasTrace)traceFirst=k;update();vertexEditor(wasTrace);if(wasTrace)previewTraceFrom(k);});el.addEventListener('click',e=>{e.stopPropagation();if(traceMode){chooseTraceVertex(k);return;}if(e.altKey&&ring.length>4){checkpoint();ring.splice(k,1);ring[ring.length-1]=[...ring[0]];update();vertexEditor();}});
+ const mid=document.createElement('div');mid.className='extent-mid';mid.title='Insert vertex';const b=ring[k+1];const coord=[(ring[k][0]+b[0])/2,(ring[k][1]+b[1])/2];markers.push(new maplibregl.Marker({element:mid}).setLngLat(coord).addTo(map));mid.addEventListener('click',e=>{e.stopPropagation();const wasTrace=traceMode;checkpoint();const p=snapPosition(new maplibregl.LngLat(...coord));ring.splice(k+1,0,[p.wrap().lng,p.lat]);if(lastSnapHit){snappedVertices.add(ring[k+1].join(','));addUsage(lastSnapKey,'snap');}if(wasTrace){if(lastSnapHit)traceFirst=k+1;else if(traceFirst!==null&&traceFirst>k)traceFirst++;}update();vertexEditor(wasTrace);if(wasTrace&&traceFirst!==null)previewTraceFrom(traceFirst);});}}
+function stopDrawing(){cancelTrace();clearSnapIndicator();drawing=null;map.getCanvas().style.cursor='';render();controls();}
+function setEditor(r,enableEdit=false){stopAux();snappedVertices.clear();clearOverlays();undo=[];redo=[];editMode=enableEdit;clearMarkers();stopDrawing();current=r;referenceUsage=clone(r?.reference_usage||[]);showSavedSpatial(r);partitionMode=!!r?.editor_parts;polys=r?clone(r.editor_parts||r.geometry.coordinates):[];for(const k of keys)$(k).value=r?.[k]??'';if(!r){const c=concepts.find(x=>x.id===period);$('start_year').value=c?.start_year??'';$('end_year').value=c?.end_year??'';} $('selectedPeriod').textContent=hierarchy(concepts.find(x=>x.id===period));$('extentDateRange').textContent=(r?r.date_range:concepts.find(x=>x.id===period)?.date_range)||'No date range recorded';$('attribution').textContent=r?`${r.creator_name||r.created_by||'Unknown'} · ${r.created_at?new Date(r.created_at).toLocaleString():''}`:'Set automatically on save';$('lastEdit').textContent=r?`${r.editor_name||r.editor_id||'Unknown'} · ${r.edited_at?new Date(r.edited_at).toLocaleString():''}`:'Set automatically on save';closeHistory();$('historyOutput').replaceChildren();$('review_note').value='';dirty=false;refreshRings();render();controls();renderRecords();}
+function fit(geometry=polys){if(!geometry?.length||!map)return;const b=new maplibregl.LngLatBounds();geometry.forEach(p=>p.forEach(r=>r.forEach(pt=>b.extend(pt))));if(!b.isEmpty())map.fitBounds(b,{padding:50,maxZoom:12});}
+function hierarchy(c){const out=[],seen=new Set();while(c&&!seen.has(c.id)){seen.add(c.id);out.unshift(conceptLabel(c));c=concepts.find(x=>x.id===c.parent);}return out.join(' / ');}
+function recordKey(r){return `${r.extent_id}:${r.revision}`;}
+function node(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
+function conceptLabel(c){return c?.labels?.[$('languageSelect').value]||c?.labels?.en||c?.label||'';}
+function visibleRecords(){return [...rows,...approved.filter(a=>!rows.some(r=>recordKey(r)===recordKey(a)))].filter(r=>($('allExtents').checked||($('myExtents').checked&&r.created_by===actor))&&filters.has(r.extent_type)&&(!selectedConcepts.size||selectedConcepts.has(r.concept_id))&&(!spatialRing||geometryHits(r.geometry,spatialRing)));}
+function renderPeriodChips(children){
+ const strip=$('periodFilterStrip'),box=$('periodFilterChips');
+ const focused=strip.contains(document.activeElement);box.replaceChildren();strip.hidden=!selectedConcepts.size;
+ if(strip.hidden){if(focused)$('search').focus();return;}
+ const covered=new Set();
+ function subtree(id,seen=new Set()){if(seen.has(id))return [];seen.add(id);return [id,...(children.get(id)||[]).flatMap(c=>subtree(c.id,seen))];}
+ function add(c){if(!c||covered.has(c.id))return;const ids=subtree(c.id),full=ids.every(id=>selectedConcepts.has(id));
+ if(selectedConcepts.has(c.id)){const removeIds=full?ids:[c.id];removeIds.forEach(id=>covered.add(id));const chip=node('span','active-filter-chip');chip.append(node('span','active-filter-chip-text',conceptLabel(c)));const remove=node('button','active-filter-chip-remove','×');remove.type='button';remove.setAttribute('aria-label','Remove filter: '+conceptLabel(c));remove.onclick=()=>{removeIds.forEach(id=>selectedConcepts.delete(id));search();renderRecords();render();controls();$('search').focus();};chip.append(remove);box.append(chip);}
+ if(!full)(children.get(c.id)||[]).forEach(add);
+ }
+ (children.get(null)||[]).forEach(add);
+}
+function search(){
+ const q=$('search').value.toLowerCase().trim(),tree=$('tree');tree.replaceChildren();
+ const byId=new Map(concepts.map(c=>[c.id,c])),children=new Map();
+ for(const c of concepts){const parent=byId.has(c.parent)&&c.parent!==c.id?c.parent:null;if(!children.has(parent))children.set(parent,[]);children.get(parent).push(c);}
+ const matches=new Set();if(q)for(const c of concepts){if([c.id,hierarchy(c),c.date_range,...Object.values(c.labels)].some(x=>String(x||'').toLowerCase().includes(q))){let n=c;const seen=new Set();while(n&&!seen.has(n.id)){seen.add(n.id);matches.add(n.id);n=byId.get(n.parent);}}}
+ const visited=new Set();function branch(c,container,depth=0){if(visited.has(c.id)||q&&!matches.has(c.id))return;visited.add(c.id);const wrap=node('div','legacy-tree-parent legacy-tree-depth-'+Math.min(depth,4));const row=node('div','legacy-tree-row '+(depth?'legacy-tree-row-child':'legacy-tree-row-parent')+(c.id===period?' extent-selected':''));const kids=children.get(c.id)||[],open=expanded.has(c.id)||!!q;
+ if(kids.length){const t=node('button','legacy-tree-toggle',open?'▾':'▸');t.type='button';t.setAttribute('aria-expanded',String(open));t.onclick=()=>{if(expanded.has(c.id))expanded.delete(c.id);else expanded.add(c.id);search();};row.append(t);}else row.append(node('span','legacy-tree-toggle-spacer'));
+ const descendants=[];const seen=new Set();function collect(n){if(seen.has(n.id))return;seen.add(n.id);descendants.push(n.id);for(const k of children.get(n.id)||[])collect(k);}collect(c);const cb=node('input','legacy-tree-check');cb.type='checkbox';cb.checked=descendants.every(id=>selectedConcepts.has(id));cb.indeterminate=!cb.checked&&descendants.some(id=>selectedConcepts.has(id));cb.setAttribute('aria-label','Filter extents: '+conceptLabel(c));cb.onchange=()=>{for(const id of descendants){if(cb.checked){selectedConcepts.add(id);if(children.get(id)?.length)expanded.add(id);}else selectedConcepts.delete(id);}search();renderRecords();render();controls();};
+ const label=node('button','extent-tree-label',conceptLabel(c));label.type='button';label.title='Select cultural period for creation';label.disabled=!c.selectable;label.onclick=()=>safe(selectPeriod)(c.id);if(c.date_range)label.append(node('span','legacy-tree-date',c.date_range));row.append(cb,label);wrap.append(row);if(kids.length&&open){const sub=node('div','legacy-tree-children');kids.forEach(k=>branch(k,sub,depth+1));wrap.append(sub);}container.append(wrap);}
+ (children.get(null)||[]).forEach(c=>branch(c,tree));renderPeriodChips(children);$('period').replaceChildren(...concepts.map(c=>new Option(conceptLabel(c),c.id)));$('period').value=period;
+}
+function renderRecords(){if(snapEnabled&&editMode)refreshSnap();const box=$('viewerResultsList');box.replaceChildren();const all=visibleRecords();$('recordCount').textContent=String(all.length);if(!all.length){box.append(node('p','cache-status-line','No matching extents.'));return;}for(const r of all){const card=node('div','result-card viewer-result-card'+(current&&recordKey(current)===recordKey(r)?' is-selected':''));const top=node('div','result-card-topline');const title=node('button','extent-record-title',r.title);title.type='button';title.onclick=()=>openRecord(r);const actions=node('div','extent-result-actions');const status=r.review_status||'approved';actions.append(node('span','record-status-badge '+(['draft','approved'].includes(status)?'record-status-editable':'record-status-readonly'),statusLabel(status)));const target=node('button','icon-action-btn record-title-icon-btn');target.type='button';target.title='Centre on map';target.setAttribute('aria-label','Centre on map');target.innerHTML=window.svgTargetIcon();target.onclick=e=>{e.stopPropagation();hiddenRecords.delete(recordKey(r));render();fit(r.geometry?.coordinates);renderRecords();};actions.append(target);top.append(title,actions);card.append(top,node('div','result-card-meta',hierarchy(concepts.find(c=>c.id===r.concept_id))),node('div','result-card-meta',types[r.extent_type]||r.extent_type),node('div','result-card-meta',r.date_range||`${r.start_year??'?'} to ${r.end_year??'?'}`));const detail=node('details');detail.append(node('summary',null,'Source and visibility'),node('p','result-card-description',r.source_reference||'No source recorded'));const label=node('label','browse-checkbox');const cb=node('input');cb.type='checkbox';cb.checked=!hiddenRecords.has(recordKey(r));cb.onchange=()=>{if(cb.checked)hiddenRecords.delete(recordKey(r));else hiddenRecords.add(recordKey(r));render();refreshSnap();};label.append(cb,document.createTextNode(' Show reference on map'));detail.append(label);card.append(detail);box.append(card);}}
+function openRecord(r){if(busy||importPending||!discard())return;const latest=rows.some(x=>recordKey(x)===recordKey(r));period=r.concept_id;updatePeriod();setEditor(latest?r:{...r,review_status:'approved',referenceOnly:true});drawer.select(recordKey(r));drawer.open();fit();}
+function updatePeriod(){const c=concepts.find(x=>x.id===period);$('periodInfo').textContent=c?hierarchy(c)+(c.date_range?' · '+c.date_range:''):'Choose a cultural period to create an extent';search();}
+async function selectPeriod(id){if(busy||importPending||!discard())return;period=id;setEditor(null);drawer.clear();updatePeriod();}
+async function loadConcepts(){const token=++conceptToken;const d=await api('/concepts?lang='+encodeURIComponent($('languageSelect').value));if(token!==conceptToken)return;concepts=d.concepts;if(!d.converterEnabled){$('import').accept='.json,.geojson';for(const option of [...$('exportFormat').options])if(option.value!=='geojson')option.remove();$('formatAvailability').hidden=false;}actor=d.actor;reviewer=d.reviewer;canEditAny=d.canEditAny===true;search();}
+async function loadList(prefer=null){const token=++listToken;const d=await api('/extents');if(token!==listToken)return;rows=d.extents;approved=d.approved;$('existing').replaceChildren(new Option('Choose an interpretation',''));for(const r of rows)$('existing').add(new Option(`${r.title} · ${r.review_status} · ${r.start_year??'?'} to ${r.end_year??'?'}`,`latest:${r.extent_id}`));for(const r of approved)if(!rows.some(x=>x.extent_id===r.extent_id&&x.revision===r.revision))$('existing').add(new Option(`${r.title} · approved reference · ${r.start_year??'?'} to ${r.end_year??'?'}`,`approved:${r.extent_id}`));if(prefer){const r=rows.find(x=>x.extent_id===prefer);if(r){period=r.concept_id;updatePeriod();$('existing').value=`latest:${prefer}`;setEditor(r);}}render();controls();renderRecords();}
+function previewImport(p){return new Promise(resolve=>{const dialog=$('importPreviewDialog');importPending=true;controls();source('extent-import-preview',fc([feature({type:'MultiPolygon',coordinates:p})]));fit(p);dialog.returnValue='';$('importPreviewText').textContent=`${p.length} area(s), ${p.reduce((n,x)=>n+x.length-1,0)} excluded interior(s). The blue outline is the proposed import. Accepting replaces the working geometry; you can undo it.`;dialog.addEventListener('close',()=>{const accepted=dialog.returnValue==='import';source('extent-import-preview',fc([]));importPending=false;controls();resolve(accepted);},{once:true});dialog.show();});}
+function chooseLayer(layers){return new Promise(resolve=>{const dialog=$('layerDialog'),select=$('importLayer');select.replaceChildren(...layers.map(x=>new Option(x,x)));dialog.returnValue='';dialog.addEventListener('close',()=>resolve(dialog.returnValue==='import'?select.value:null),{once:true});dialog.showModal();});}
+function safe(fn){return async(...args)=>{try{await fn(...args);}catch(e){msg(e.message||'Request failed.');}};}
+function validImport(g){const out=[];const add=x=>{if(!x||x.crs)throw Error('Use WGS84 longitude/latitude GeoJSON without a CRS override.');if(x.type==='FeatureCollection'){if(!Array.isArray(x.features))throw Error('Invalid feature collection.');x.features.forEach(add);}else if(x.type==='Feature')add(x.geometry);else if(x.type==='Polygon')out.push(x.coordinates);else if(x.type==='MultiPolygon')out.push(...x.coordinates);else throw Error('Only polygon and multipolygon features are accepted.');};add(g);let n=0;if(!out.length)throw Error('No polygon areas found.');for(const p of out){if(!Array.isArray(p)||!p.length)throw Error('Invalid polygon.');for(const r of p){if(!Array.isArray(r)||r.length<4)throw Error('Invalid ring.');for(const pt of r){if(!Array.isArray(pt)||pt.length!==2||!pt.every(Number.isFinite)||Math.abs(pt[0])>180||Math.abs(pt[1])>90||++n>50000)throw Error('Invalid coordinates or more than 50,000 vertices.');}if(r[0][0]!==r.at(-1)[0]||r[0][1]!==r.at(-1)[1])throw Error('Rings must be closed.');}}return out;}
+async function save(action){if(auxMode||busy||importPending||!canEdit())return;if(action==='save'&&(!$('metadata').reportValidity()||drawing))return;if(action!=='save'&&dirty)return;const body={action,concept_id:period,extent_id:current?.extent_id,expected_revision:current?.revision,review_note:$('review_note').value};if(action==='save'){for(const k of keys)body[k]=k.endsWith('_year')?($(k).value===''?null:Number($(k).value)):$(k).value;body.geometry={type:'MultiPolygon',coordinates:polys};body.preserve_parts=partitionMode;body.reference_usage=referenceUsage;}busy=true;clearMarkers();controls();try{const d=await api('/save',body);dirty=false;current={...(current||{}),extent_id:d.extent_id,revision:d.revision,review_status:d.review_status,created_by:current?.created_by||actor};msg('Saved version '+d.revision+' ('+d.review_status+').');await loadList(d.extent_id);if(current){drawer.select(recordKey(current));drawer.open();}}finally{busy=false;controls();}}
+async function init(){$('fit').innerHTML=window.svgTargetIcon();for(const [id,text] of Object.entries({draw:'Start a new polygon on the map',cancelDraw:'Discard the unfinished boundary',drawHole:'Draw an excluded interior inside the selected area',undoPoint:'Remove the last point placed',undoGeometry:'Undo the last geometry change',redoGeometry:'Redo the last undone geometry change',clearGeometry:'Delete every polygon in this extent, retaining metadata (confirmation required)',exportGeometry:'Download the current geometry in the selected format'}))$(id).title=text;$('dismissGeometryGuide').onclick=()=>{if(traceMode){cancelTrace();controls();return;}dismissedGuide=guideMode;updateGeometryGuide();};$('targetExtent').innerHTML=window.svgTargetIcon();$('copyConceptId').innerHTML=window.svgCopyIcon();$('copyConceptId').onclick=async()=>{const btn=$('copyConceptId');try{await navigator.clipboard.writeText(btn.dataset.copyValue);btn.classList.remove('copied','copy-pulse');void btn.offsetWidth;btn.classList.add('copied','copy-pulse');btn.title='Copied';btn.querySelector('.copy-confirm-label')?.remove();btn.append(node('span','copy-confirm-label','Copied'));setTimeout(()=>{btn.classList.remove('copied','copy-pulse');btn.title='Copy to clipboard';btn.querySelector('.copy-confirm-label')?.remove();},1200);}catch(e){msg('Could not copy the cultural period ID.');}};session=await loadBackendSession();if(!session){window.location.href='index.html';return;} $('languageSelect').value=typeof resolveInitialLanguage==='function'?resolveInitialLanguage():(session.profile?.preferred_language||'en');await loadConcepts();$('extentApp').hidden=false;$('bootMessage').hidden=true;const coords=$('coords');map=new maplibregl.Map({container:'map',style:getBasemapStyle($('basemap').value),...getSessionDefaultMapView(session),renderWorldCopies:false});$('map').append(coords);map.addControl(new maplibregl.NavigationControl());map.addControl(new maplibregl.FullscreenControl({container:document.querySelector('.map-pane-body')}));map.addControl(new maplibregl.ScaleControl({maxWidth:120,unit:'metric'}),'bottom-left');drawer=window.viewerDetailPanel;window.addEventListener('viewer:layoutchange',()=>map.resize());map.on('mousemove',e=>{$('coords').textContent=`Longitude: ${e.lngLat.lng.toFixed(5)} · Latitude: ${e.lngLat.lat.toFixed(5)} · WGS 84 / EPSG:4326`;});map.on('load',()=>{controls();map.resize();});const addIcon=(id,title,svg,fn)=>map.addControl({onAdd(){const el=node('div','maplibregl-ctrl map-custom-control');const btn=node('button','map-icon-toggle');btn.id=id;btn.type='button';btn.title=title;btn.setAttribute('aria-label',title);btn.innerHTML=svg;btn.onclick=e=>{e.stopPropagation();fn(btn);};el.append(btn);this.el=el;return el;},onRemove(){this.el.remove();}},'top-right');addIcon('resetMapBtn','Reset map view','<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5v7a1.5 1.5 0 0 1-1.5 1.5H15v-5H9v5H5.5A1.5 1.5 0 0 1 4 18.5v-7Z" fill="currentColor"/></svg>',()=>map.jumpTo(getSessionDefaultMapView(session)));addIcon('viewerMapLayersBtn','Map layers','<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 3.5 3.5 8 12 12.5 20.5 8Z M4.5 11.5 12 15.5l7.5-4 M4.5 15 12 19l7.5-4"/></svg>',btn=>{const panel=$('viewerMapLayersPanel');panel.hidden=!panel.hidden;btn.setAttribute('aria-expanded',String(!panel.hidden));});$('viewerMapLayersBtn')?.setAttribute('aria-expanded','false');$('closeViewerMapLayersBtn').onclick=()=>{$('viewerMapLayersPanel').hidden=true;$('viewerMapLayersBtn')?.setAttribute('aria-expanded','false');};document.addEventListener('pointerdown',e=>{const panel=$('viewerMapLayersPanel');if(!panel.hidden&&!panel.contains(e.target)&&!$('viewerMapLayersBtn')?.contains(e.target)){panel.hidden=true;$('viewerMapLayersBtn')?.setAttribute('aria-expanded','false');$('viewerMapLayersBtn')?.classList.remove('is-active');}for(const menu of document.querySelectorAll('.extent-snap-settings[open],.extent-workspaces[open]'))if(!menu.contains(e.target))menu.open=false;},true);const hoverPopup=new maplibregl.Popup({closeButton:false,closeOnClick:false,offset:12,className:'extent-hover-label'});map.on('mousemove',e=>{if(drawing||editing||moving||importPending||auxMode){hoverPopup.remove();return;}const ids=['extent-hover-current','extent-hover-refs'].filter(id=>map.getLayer(id));if(!ids.length){hoverPopup.remove();return;}const hits=map.queryRenderedFeatures(e.point,{layers:ids});const hit=hits.find(f=>f.layer.id==='extent-hover-current')||hits[0];if(hit?.properties?.label){hoverPopup.setLngLat(e.lngLat).setText(hit.properties.label).addTo(map);}else hoverPopup.remove();});map.getCanvas().addEventListener('mouseleave',()=>hoverPopup.remove());map.on('movestart',()=>hoverPopup.remove());bindReferenceControls();map.on('style.load',layers);map.on('load',layers);map.on('click',e=>{if(auxMode)return;if($('geometryMapGuide').contains(e.originalEvent?.target))return;if(traceMode){traceClickedEdge(e.lngLat);return;}if(!drawing){if(importPending||editing||!map.getLayer('reference-fill'))return;const hit=map.queryRenderedFeatures(e.point,{layers:['reference-fill']})[0];if(hit){const r=[...rows,...approved].find(x=>recordKey(x)===hit.properties.key);if(r)openRecord(r);}else if(current&&map.getLayer('current-fill')&&map.queryRenderedFeatures(e.point,{layers:['current-fill']}).length)drawer.open();return;}const p=snapPosition(e.lngLat);drawing.push([p.wrap().lng,p.lat]);drawingUsage.push(lastSnapKey);render();mark();});
+ $('search').oninput=search;$('clearPeriodFilters').onclick=()=>{selectedConcepts.clear();search();renderRecords();render();controls();};document.addEventListener('app:languageChanged',safe(async()=>{await loadConcepts();$('selectedPeriod').textContent=hierarchy(concepts.find(x=>x.id===period));updatePeriod();renderRecords();}));
+ const icons={political_control:'<path d="M5 21V3m0 1h13l-3 5 3 5H5"/>',archaeological_distribution:'<path d="M3 20h18M5 17l5-11 4 8 3-5 4 8Z"/><circle cx="18" cy="5" r="1"/>',cultural_influence:'<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8" stroke-dasharray="3 2"/>',chronocultural_region:'<path d="M3 7l9-4 9 5-2 12-12 1Z"/><path d="M8 12h8m-4-4v8"/>',economic_interaction:'<path d="M5 5l14 7-14 7Z"/><circle cx="5" cy="5" r="2"/><circle cx="19" cy="12" r="2"/><circle cx="5" cy="19" r="2"/>'};for(const [key,label] of Object.entries(types)){const l=node('label','browse-checkbox viewer-layer-check');const cb=node('input');cb.type='checkbox';cb.checked=true;cb.onchange=()=>{if(cb.checked)filters.add(key);else filters.delete(key);renderRecords();render();};const icon=node('span','viewer-layer-icon');icon.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+icons[key]+'</svg>';l.append(cb,icon,node('span',null,label));$('typeFilters').append(l);}
+ for(const id of ['myExtents','allExtents'])$(id).onchange=()=>{renderRecords();render();controls();}; $('editRecord').onclick=()=>{if(!busy&&current&&mayEdit()){closeHistory();clearOverlays();editMode=true;render();controls();refreshSnap();}}; $('cancelEdit').onclick=()=>{if(!busy&&!importPending&&discard()){const r=current;setEditor(r);if(!r)drawer.clear();}}; $('saveTop').onclick=()=>{if(canEdit())$('metadata').requestSubmit();}; $('targetExtent').onclick=()=>{if(current){hiddenRecords.delete(recordKey(current));render();refreshSnap();}fit();};
+ $('newExtent').onclick=()=>{if(!busy&&!importPending&&discard()){setEditor(null,true);drawer.select('new:'+period);drawer.open();}};$('closeRecord').onclick=()=>{if(!busy&&!importPending&&discard()){setEditor(null);drawer.clear();}};renderRecords();
+ $('importPreviewDialog').addEventListener('keydown',e=>{if(e.key==='Escape')$('importPreviewDialog').close();});$('closeHistory').onclick=closeHistory; $('historyDialog').addEventListener('keydown',e=>{if(e.key==='Escape')closeHistory();}); $('historyDialog').addEventListener('close',()=>{if(!$('historyDialog').open)historyRequest++;}); $('history').onclick=async()=>{if(!current||editMode||busy)return;const id=current.extent_id,token=++historyRequest;const dialog=$('historyDialog');$('historyOutput').textContent='Loading revisions...';if(!dialog.open)dialog.show();try{const d=await api('/history/'+id);if(token===historyRequest&&dialog.open&&current?.extent_id===id)renderHistory(d.history);}catch(e){if(token===historyRequest&&dialog.open)$('historyOutput').textContent=e.message||'Could not load revision history.';}};
+ const finishDrawing=()=>{if(!canEdit()||busy||!drawing||drawing.length<3)return;checkpoint();for(const key of drawingUsage)addUsage(key,'snap');const ring=[...drawing,[...drawing[0]]];if(holeArea===null)polys.push([ring]);else polys[holeArea].push(ring);stopDrawing();refreshRings();mark();};$('draw').onclick=()=>{if(drawing){if(holeArea===null){if(drawing.length<3)stopDrawing();else finishDrawing();}}else startDraw();};$('drawHole').onclick=()=>{if(drawing){if(holeArea!==null){if(drawing.length<3)stopDrawing();else finishDrawing();}}else if($('ring').value)startDraw(true);};$('undoGeometry').onclick=()=>travel(undo,redo);$('redoGeometry').onclick=()=>travel(redo,undo);$('undoPoint').onclick=()=>{if(drawing?.length){drawing.pop();drawingUsage.pop();render();controls();}};$('clearGeometry').onclick=()=>{if(canEdit()&&!drawing&&confirm('Delete every polygon in this extent? Record metadata will be retained. You can undo this before saving.')){checkpoint();clearMarkers();polys=[];refreshRings();render();mark();}};$('clearHistoryMap').onclick=()=>{clearOverlays();if($('historyDialog').open)closeHistory();};$('exportGeometry').onclick=safe(exportGeometry);$('duplicateGeometry').onclick=()=>{if(!current||editMode||busy||!concepts.find(c=>c.id===period)?.selectable||!confirm('Create a separate draft using this geometry?'))return;const old=clone(polys),record=current,parts=partitionMode;setEditor(null,true);polys=old;referenceUsage=clone(record.reference_usage||[]);partitionMode=parts;$('title').value=record.title+' (copy)';$('extent_type').value=record.extent_type;$('method').value=record.method;$('source_reference').value=record.source_reference||'';$('source_uri').value=record.source_uri||'';$('uncertainty_note').value=record.uncertainty_note||'';refreshRings();render();mark();drawer.select('new:'+period);drawer.open();};$('moveArea').onclick=()=>{if(!canEdit()||drawing||busy||importPending||!polys.length)return;if(moving){clearMarkers();controls();return;}clearMarkers();const [i]=ringIndex(),p=polys[i],origin=p[0][0];const el=node('div','extent-vertex');el.title='Drag to move entire area';const m=new maplibregl.Marker({element:el,draggable:true}).setLngLat(origin).addTo(map);markers.push(m);editing=true;moving=true;m.on('dragend',()=>{const pos=m.getLngLat(),dx=pos.lng-origin[0],dy=pos.lat-origin[1];const moved=p.map(r=>r.map(([x,y])=>[x+dx,y+dy]));if(moved.some(r=>r.some(([x,y])=>Math.abs(x)>180||Math.abs(y)>90))){m.setLngLat(origin);msg('Move exceeds coordinate limits.');return;}checkpoint();polys[i]=moved;clearMarkers();render();mark();});controls();};$('cancelDraw').onclick=stopDrawing;$('ring').onchange=()=>{if(moving)clearMarkers();else if(editing)vertexEditor();controls();};$('vertices').onclick=()=>{if(editing&&!moving)clearMarkers();else vertexEditor();controls();};$('deleteArea').onclick=()=>{if(!canEdit()||busy||!$('ring').value)return;const [i,j]=ringIndex();if(!confirm(j?'Remove this excluded interior? This will fill the hole.':'Remove this entire area, including any excluded interiors?'))return;checkpoint();clearMarkers();if(j)polys[i].splice(j,1);else polys.splice(i,1);refreshRings();render();mark();};$('fit').onclick=()=>{if($('ring').value){const [i]=ringIndex();if(polys[i])fit([polys[i]]);}};
+ $('import').onchange=safe(async()=>{const f=$('import').files[0];$('import').value='';if(!f)return;if(f.size>8*1024*1024)throw Error('GeoJSON exceeds 8 MB.');const targetPeriod=period,targetRecord=current;let p;const ext=f.name.split('.').pop().toLowerCase();if(['json','geojson'].includes(ext)){p=validImport(JSON.parse(await f.text()));}else{if(f.size>6*1024*1024)throw Error('Spatial file exceeds 6 MB.');const bytes=new Uint8Array(await f.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));const payload={format:ext,file:btoa(binary)};const info=await api('/spatial-io',{...payload,action:'inspect'});if(!info.layers.length)throw Error('No layers found.');const layer=info.layers.length===1?info.layers[0]:await chooseLayer(info.layers);if(!layer)return;const converted=await api('/spatial-io',{...payload,action:'import',layer});if(!confirm(`Import ${converted.feature_count} feature(s) from ${layer}, source CRS ${converted.source_crs}, into one extent without dissolving?`))return;p=validImport(converted.geometry);}if(targetPeriod!==period||targetRecord!==current||!canEdit()||busy||drawing)return;if(!await previewImport(p))return;if(targetPeriod!==period||targetRecord!==current||!canEdit()||busy||drawing)return;checkpoint();clearMarkers();polys=p;referenceUsage=[];partitionMode=false;$('method').value='imported';refreshRings();render();mark();fit();});
+ $('basemap').onchange=()=>{map.setStyle(getBasemapStyle($('basemap').value));};$('refs').onchange=render;
+ $('metadata').oninput=()=>{if(canEdit())mark();};$('metadata').onsubmit=e=>{e.preventDefault();safe(save)('save');};window.addEventListener('beforeunload',e=>{if(dirty||drawing){e.preventDefault();e.returnValue='';}});initAux(addIcon);await loadList();controls();}
+let auxMode=null,auxPoints=[],auxCandidate=null,auxSelected=[],auxToken=0,spatialRing=null,spatialKind='',locateMarker=null,labelMarkers=[],measureFeatures=[],rectangleStart=null,panWas=false;
+const closed=p=>[...p,p[0]];
+function geometryHits(g,r){const cross=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);const on=(a,b,c)=>Math.abs(cross(a,b,c))<1e-10&&c[0]>=Math.min(a[0],b[0])-1e-10&&c[0]<=Math.max(a[0],b[0])+1e-10&&c[1]>=Math.min(a[1],b[1])-1e-10&&c[1]<=Math.max(a[1],b[1])+1e-10;const intersects=(a,b,c,d)=>on(a,b,c)||on(a,b,d)||on(c,d,a)||on(c,d,b)||(cross(a,b,c)*cross(a,b,d)<0&&cross(c,d,a)*cross(c,d,b)<0);const inside=(p,ring)=>{let yes=false;for(let i=1;i<ring.length;i++){const a=ring[i-1],b=ring[i];if(on(a,b,p))return true;if((a[1]>p[1])!==(b[1]>p[1])&&p[0]<(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1])+a[0])yes=!yes;}return yes;};return (g.type==='Polygon'?[g.coordinates]:g.coordinates).some(poly=>{for(const boundary of poly)for(let i=1;i<boundary.length;i++)for(let k=1;k<r.length;k++)if(intersects(boundary[i-1],boundary[i],r[k-1],r[k]))return true;return inside(poly[0][0],r)||(inside(r[0],poly[0])&&!poly.slice(1).some(h=>inside(r[0],h)));});}
+function auxSource(id,features){source(id,fc(features));}
+function auxLayers(){if(!map)return;for(const [id,color] of [['extent-spatial','#2f6f5f'],['extent-measure','#0891b2'],['extent-aux','#db2777']]){if(map.getSource(id))continue;map.addSource(id,{type:'geojson',data:fc([])});map.addLayer({id:id+'-fill',type:'fill',source:id,filter:['==',['geometry-type'],'Polygon'],paint:{'fill-color':id==='extent-measure'?'#22D3EE':color,'fill-opacity':id==='extent-measure'?.22:.16}});map.addLayer({id:id+'-line',type:'line',source:id,filter:['in',['geometry-type'],['literal',['LineString','Polygon']]],paint:{'line-color':id==='extent-measure'?'#083344':color,'line-width':id==='extent-measure'?3:2.5}});map.addLayer({id:id+'-point',type:'circle',source:id,filter:['==',['geometry-type'],'Point'],paint:{'circle-color':id==='extent-measure'?'#22D3EE':color,'circle-radius':id==='extent-measure'?5:4,'circle-stroke-color':id==='extent-measure'?'#083344':'white','circle-stroke-width':id==='extent-measure'?2:1}});}drawSpatial();auxSource('extent-measure',measureFeatures);drawAux();refreshExtentLabels();}
+function drawSpatial(){auxSource('extent-spatial',spatialRing?[feature({type:'Polygon',coordinates:[spatialRing]})]:[]);$('extentSpatialChip').hidden=!spatialRing;$('clearSpatial').textContent=(spatialKind==='view'?'Map extent':'Drawn area')+' ×';$('filterToMapViewBtn').setAttribute('aria-pressed',String(spatialKind==='view'));$('drawViewerSpatialPolygonBtn').setAttribute('aria-pressed',String(spatialKind==='draw'||auxMode?.startsWith('search')));}
+function setSpatial(r,kind){spatialRing=r;spatialKind=kind;drawSpatial();renderRecords();render();controls();}
+function viewRing(){const b=map.getBounds();return closed([[b.getWest(),b.getSouth()],[b.getEast(),b.getSouth()],[b.getEast(),b.getNorth()],[b.getWest(),b.getNorth()]]);}
+function stopAux(){auxToken++;if(panWas&&map)map.dragPan.enable();panWas=false;rectangleStart=null;auxMode=null;auxPoints=[];auxCandidate=null;auxSelected=[];if($('extentAuxGuide'))$('extentAuxGuide').hidden=true;if(map){auxSource('extent-aux',[]);if(!drawing&&!editing&&!moving)map.getCanvas().style.cursor='';} }
+function syncAuxControls(){if(!$('splitArea'))return;const eligible=canEdit()&&!busy&&!importPending&&!drawing&&!moving;for(const id of ['splitArea','mergeAreas']){$(id).disabled=!eligible||(id==='splitArea'?!$('ring').value:polys.length<2);$(id).setAttribute('aria-pressed',String(auxMode===(id==='splitArea'?'split':'merge')));}if(auxMode){for(const id of ['draw','drawHole','vertices','moveArea','deleteArea','clearGeometry','undoGeometry','redoGeometry','import','ring','saveTop','traceBoundary','exportGeometry'])$(id).disabled=true;} }
+function auxGuide(title,text,finish='Finish'){$('auxFinish').disabled=false; $('extentAuxGuide').hidden=false;$('auxTitle').textContent=title;$('auxText').textContent=text;$('auxFinish').textContent=finish;$('auxFinish').hidden=false;$('auxChoices').replaceChildren(); }
+function startAux(mode){if(busy||importPending||drawing)return;if(mode==='split'||mode==='merge'){if(!canEdit())return;}else if(editMode){msg('Finish editing the record before using this map tool.');return;}stopAux();clearMarkers();auxMode=mode;map.getCanvas().style.cursor='crosshair';const guides={split:['Split polygon','Click to draw a cut line across the selected polygon.\nStart and finish outside the polygon.\nClick Preview split when ready.','Preview split'],merge:['Merge polygons','Select polygon areas below.\nOnly touching or overlapping areas can be merged.','Preview merge'],'search-poly':['Spatial search','Click the map to draw a search area.\nClick the first point again or Finish to apply.','Finish'],'search-rect':['Spatial search','Drag a rectangle on the map.','Finish'],'measure-distance':['Measure distance','Click points along a route.\nClick Finish or right-click when done.','Finish'],'measure-area':['Measure area','Click points around the area.\nClick Finish or right-click when done.','Finish'],'measure-point':['Point coordinates','Click a location on the map.','Finish']};auxGuide(...guides[mode]);if(mode==='merge'){polys.forEach((p,i)=>{const l=node('label','browse-checkbox'),cb=node('input');cb.type='checkbox';cb.onchange=()=>{auxSelected=Array.from($('auxChoices').querySelectorAll('input:checked')).map(x=>Number(x.value));drawAux();};cb.value=i;l.append(cb,document.createTextNode(' Area '+(i+1)));$('auxChoices').append(l);});}if(mode==='search-rect'||mode==='measure-point')$('auxFinish').hidden=true;if(mode.startsWith('measure')){$('extentAuxGuide').hidden=true;measurementPanel();}controls();syncAuxControls();}
+function drawAux(){if(!map)return;if(auxMode?.startsWith('measure')){const f=auxPoints.map(p=>feature({type:'Point',coordinates:p}));if(auxMode==='measure-area'&&auxPoints.length>=3)f.push(feature({type:'Polygon',coordinates:[closed(auxPoints)]}));else if(auxMode!=='measure-point'&&auxPoints.length>=2)f.push(feature({type:'LineString',coordinates:auxPoints}));auxSource('extent-measure',f);auxSource('extent-aux',[]);return;}let f=[];if(auxCandidate)f=(auxMode==='split'?auxCandidate.filter((p,i)=>i>=ringIndex()[0]&&i<ringIndex()[0]+$('auxChoices').querySelectorAll('input:checked').length):auxCandidate).map(p=>feature({type:'Polygon',coordinates:p}));else if(auxMode==='merge')f=auxSelected.map(i=>feature({type:'Polygon',coordinates:polys[i]}));else if(auxPoints.length){if(auxPoints.length>=3&&['search-poly','search-rect','measure-area'].includes(auxMode))f.push(feature({type:'Polygon',coordinates:[closed(auxPoints)]}));else if(auxPoints.length>=2)f.push(feature({type:'LineString',coordinates:auxPoints}));f.push(...auxPoints.map(p=>feature({type:'Point',coordinates:p})));}auxSource('extent-aux',f);}
+function distanceMetres(a,b){const rad=Math.PI/180,dlat=(b[1]-a[1])*rad,dlon=(b[0]-a[0])*rad,h=Math.sin(dlat/2)**2+Math.cos(a[1]*rad)*Math.cos(b[1]*rad)*Math.sin(dlon/2)**2;return 2*6371008.8*Math.asin(Math.sqrt(Math.min(1,h)));}
+function measureText(){if(auxMode==='measure-distance'){const d=auxPoints.slice(1).reduce((n,p,i)=>n+distanceMetres(auxPoints[i],p),0);return d>=1000?(d/1000).toFixed(2)+' km':d.toFixed(1)+' m';}if(auxMode==='measure-area'){const rad=Math.PI/180;let area=0;for(let i=0;i<auxPoints.length;i++){const a=auxPoints[i],b=auxPoints[(i+1)%auxPoints.length];area+=(b[0]-a[0])*rad*(2+Math.sin(a[1]*rad)+Math.sin(b[1]*rad));}area=Math.abs(area)*6371008.8**2/2;return area>=1e6?(area/1e6).toFixed(3)+' km²':area>=1e4?(area/1e4).toFixed(2)+' ha':area.toFixed(1)+' m²';}return auxPoints[0]?.map(x=>x.toFixed(6)).join(', ')||'';}
+async function finishAux(){const mode=auxMode;if(!mode)return;if(auxCandidate){if(!canEdit()||busy)return;checkpoint();polys=clone(auxCandidate);if(mode==='split')partitionMode=true;stopAux();refreshRings();render();mark();return;}if(mode.startsWith('search')){if(auxPoints.length<3)return;const r=closed(clone(auxPoints));stopAux();setSpatial(r,'draw');return;}if(mode.startsWith('measure')){if(auxPoints.length<(mode==='measure-point'?1:mode==='measure-distance'?2:3))return;measurementMode=mode;measurementPoints=clone(auxPoints);measureFeatures=auxPoints.map(p=>feature({type:'Point',coordinates:p}));if(mode==='measure-area')measureFeatures.push(feature({type:'Polygon',coordinates:[closed(auxPoints)]}));if(mode==='measure-distance')measureFeatures.push(feature({type:'LineString',coordinates:auxPoints}));stopAux();auxSource('extent-measure',measureFeatures);measurementPanel();controls();return;}const token=++auxToken,original=JSON.stringify(polys),idx=ringIndex()[0];if(mode==='split'&&($('auxChoices').children.length||auxPoints.length<2))return;if(mode==='merge'&&auxSelected.length<2){$('auxText').textContent='Select at least two areas.';return;}$('auxFinish').disabled=true;try{const res=await api('/geometry-operation',{operation:mode,geometry:{type:'MultiPolygon',coordinates:polys},index:idx,selected:auxSelected,line:auxPoints});if(token!==auxToken||original!==JSON.stringify(polys)||!canEdit())return;if(mode==='split'){auxGuide('Confirm split','Both parts are retained by default.\nUncheck any part you want to remove.\nYou can also delete individual parts later.','Confirm change');const update=()=>{const keep=Array.from($('auxChoices').querySelectorAll('input:checked')).map(x=>res.parts[Number(x.value)]);auxCandidate=keep.length?clone(polys):null;if(auxCandidate)auxCandidate.splice(idx,1,...keep);$('auxFinish').disabled=!keep.length;if(auxCandidate)drawAux();else auxSource('extent-aux',[]);};res.parts.forEach((part,i)=>{const l=node('label','browse-checkbox'),cb=node('input');cb.type='checkbox';cb.value=i;cb.checked=true;cb.onchange=update;l.append(cb,document.createTextNode(' Part '+(i+1)));$('auxChoices').append(l);});update();return;}auxCandidate=res.geometry.coordinates;auxGuide('Confirm merge','Review the pink geometry.\nConfirm to replace the selected polygons.','Confirm change');drawAux();}catch(e){if(token===auxToken)$('auxText').textContent=e.message;}finally{if(token===auxToken&&!(mode==='split'&&$('auxChoices').children.length&&!auxCandidate))$('auxFinish').disabled=false;}}
+function refreshExtentLabels(){if(!map||!$('showMapLabelsCheckbox'))return;labelMarkers.forEach(m=>m.remove());labelMarkers=[];if(!$('showMapLabelsCheckbox').checked)return;const records=visibleRecords().filter(r=>!hiddenRecords.has(recordKey(r))&&(r.extent_id===current?.extent_id||$('showOtherExtents').checked)&&($('mapLabelScopeSelect').value!=='selected'||r.extent_id===current?.extent_id));$('mapLabelWarning').hidden=records.length<=100;if(records.length>100)return;for(const r of records){const p=r.geometry.coordinates[0]?.[0];if(!p?.length)continue;const b=new maplibregl.LngLatBounds();p.forEach(pt=>b.extend(pt));const label=node('div','extent-map-label',$('mapLabelModeSelect').value==='caal_id'?r.concept_id:$('mapLabelModeSelect').value==='name_caal_id'?r.title+' · '+r.concept_id:r.title);labelMarkers.push(new maplibregl.Marker({element:label}).setLngLat(b.getCenter()).addTo(map));}}
+function initAux(addIcon){const panels=['viewerLocatePanel','viewerMeasurementPanel','viewerMapLayersPanel','mapOptionsPanel'];const ids={viewerLocatePanel:'extentLocateBtn',viewerMeasurementPanel:'extentMeasureBtn',mapOptionsPanel:'extentOptionsBtn',viewerMapLayersPanel:'viewerMapLayersBtn'};function closePanel(p){$(p).hidden=true;$(ids[p])?.setAttribute('aria-expanded','false');$(ids[p])?.classList.remove('is-active');if(p==='viewerMeasurementPanel'&&auxMode?.startsWith('measure')){stopAux();measurementMode=null;measurementPoints=[];measureFeatures=[];auxSource('extent-measure',[]);measurementPanel();controls();}}function toggle(p){const show=$(p).hidden;panels.forEach(closePanel);$(p).hidden=!show;$(ids[p])?.setAttribute('aria-expanded',String(show));$(ids[p])?.classList.toggle('is-active',show);}addIcon(ids.viewerLocatePanel,'Locate',window.svgMapSearchIcon({width:18,height:18}),()=>toggle('viewerLocatePanel'));addIcon(ids.viewerMeasurementPanel,'Measurement tools',window.svgViewerMeasurementIcon(),()=>toggle('viewerMeasurementPanel'));const layersControl=$('viewerMapLayersBtn')?.parentElement; if(layersControl)layersControl.parentElement.append(layersControl);addIcon(ids.mapOptionsPanel,'Map options',window.svgMapOptionsIcon(),()=>toggle('mapOptionsPanel'));$('viewerMapLayersBtn').onclick=e=>{e.stopPropagation();toggle('viewerMapLayersPanel');};$('closeViewerMapLayersBtn').onclick=()=>closePanel('viewerMapLayersPanel');for(const [p,id] of [['viewerLocatePanel','closeViewerLocatePanelBtn'],['viewerMeasurementPanel','closeViewerMeasurementPanelBtn'],['mapOptionsPanel','closeMapOptionsBtn']])$(id).onclick=()=>closePanel(p);document.addEventListener('pointerdown',e=>{for(const p of panels)if(!$(p).hidden&&!$(p).contains(e.target)&&!$(ids[p])?.contains(e.target)&&!(p==='viewerMeasurementPanel'&&(map.getCanvas().contains(e.target)||$('extentAuxGuide').contains(e.target))))closePanel(p);},true);
+$('viewerGoToCoordinateBtn').innerHTML=window.svgTargetIcon();$('viewerMyLocationIcon').innerHTML=window.svgGeolocateIcon();function locate(lon,lat){if(!Number.isFinite(lon)||!Number.isFinite(lat)||Math.abs(lon)>180||Math.abs(lat)>85.05){$('viewerLocateStatus').hidden=false;$('viewerLocateStatus').textContent='Enter valid map coordinates.';return;}locateMarker?.remove();locateMarker=new maplibregl.Marker({element:node('div','viewer-locate-marker')}).setLngLat([lon,lat]).addTo(map);map.easeTo({center:[lon,lat],zoom:Math.max(8,map.getZoom())});$('viewerLocateStatus').hidden=true;}$('viewerGoToCoordinateBtn').onclick=()=>locate(parseFloat($('viewerLocateLongitude').value),parseFloat($('viewerLocateLatitude').value));$('viewerMyLocationBtn').onclick=()=>navigator.geolocation?.getCurrentPosition(p=>locate(p.coords.longitude,p.coords.latitude),()=>{$('viewerLocateStatus').hidden=false;$('viewerLocateStatus').textContent='Location unavailable.';});for(const [id,mode,svg] of [['viewerMeasureDistanceBtn','measure-distance',window.svgMeasureDistanceToolIcon],['viewerMeasureAreaBtn','measure-area',window.svgMeasureAreaToolIcon],['viewerMeasurePointBtn','measure-point',window.svgTargetIcon]]){$(id).innerHTML=svg();$(id).title=mode.replace('measure-','Measure ');$(id).onclick=()=>{measureFeatures=[];auxSource('extent-measure',[]);measurementMode=mode;measurementPoints=[];startAux(mode);measurementPanel();};}measurementPanel();
+for(const id of ['showMapLabelsCheckbox','mapLabelScopeSelect','mapLabelModeSelect'])$(id).onchange=()=>{$('mapLabelsOptions').hidden=!$('showMapLabelsCheckbox').checked;refreshExtentLabels();};$('drawViewerSpatialPolygonBtn').onclick=()=>{if(auxMode?.startsWith('search')){stopAux();controls();return;}const m=$('viewerSpatialDrawMenu');m.hidden=!m.hidden;$('drawViewerSpatialPolygonBtn').setAttribute('aria-expanded',String(!m.hidden));};for(const [id,mode] of [['viewerSpatialRectangleOption','search-rect'],['viewerSpatialPolygonOption','search-poly']])$(id).onclick=()=>{$('viewerSpatialDrawMenu').hidden=true;$('drawViewerSpatialPolygonBtn').setAttribute('aria-expanded','false');startAux(mode);};$('filterToMapViewBtn').onclick=()=>{if(editMode){msg('Finish editing before changing spatial filters.');return;}stopAux();if(spatialKind==='view')setSpatial(null,'');else setSpatial(viewRing(),'view');};$('clearSpatial').onclick=()=>setSpatial(null,'');$('splitArea').onclick=()=>auxMode==='split'?(stopAux(),controls()):startAux('split');$('mergeAreas').onclick=()=>auxMode==='merge'?(stopAux(),controls()):startAux('merge');$('auxFinish').onclick=finishAux;for(const id of ['auxClose','auxCancel'])$(id).onclick=()=>{stopAux();controls();};map.on('style.load',auxLayers);map.on('load',auxLayers);if(map.isStyleLoaded())auxLayers();map.on('moveend',()=>{if(spatialKind==='view'&&!editMode)setSpatial(viewRing(),'view');});map.on('click',e=>{if(!auxMode||auxCandidate||$('auxChoices').querySelector('input')||auxMode==='merge'||auxMode==='search-rect')return;const p=[e.lngLat.lng,e.lngLat.lat];if(['search-poly','measure-area'].includes(auxMode)&&auxPoints.length>=3){const q=map.project(auxPoints[0]);if(Math.hypot(q.x-e.point.x,q.y-e.point.y)<12){finishAux();return;}}auxPoints.push(p);drawAux();if(auxMode==='measure-point')finishAux();else if(auxMode.startsWith('measure')){measurementPoints=clone(auxPoints);measurementPanel();}});map.on('contextmenu',e=>{if(auxMode&&auxMode!=='merge'&&!$('auxChoices').querySelector('input')){e.preventDefault();finishAux();}});map.on('mousedown',e=>{if(auxMode!=='search-rect'||e.originalEvent.button!==0)return;rectangleStart=[e.lngLat.lng,e.lngLat.lat];panWas=map.dragPan.isEnabled();map.dragPan.disable();e.preventDefault();});map.on('mousemove',e=>{if(!rectangleStart)return;const [x,y]=rectangleStart,[a,b]=[e.lngLat.lng,e.lngLat.lat];auxPoints=[[x,y],[a,y],[a,b],[x,b]];drawAux();});map.on('mouseup',()=>{if(rectangleStart){rectangleStart=null;if(panWas)map.dragPan.enable();panWas=false;finishAux();}});document.addEventListener('keydown',e=>{if(e.key==='Escape'&&auxMode){const wasMeasure=auxMode.startsWith('measure');stopAux();if(wasMeasure){measurementMode=null;measurementPoints=[];measureFeatures=[];auxSource('extent-measure',[]);measurementPanel();}controls();}});}
+
+
+let measurementMode=null,measurementPoints=[];
+function monumentDegreesToRadians(value) {
+  return Number(value) * Math.PI / 180;
+}
+
+function monumentDistanceMetres(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b)) return 0;
+
+  const earthRadiusMetres = 6371008.8;
+  const lon1 = monumentDegreesToRadians(a[0]);
+  const lat1 = monumentDegreesToRadians(a[1]);
+  const lon2 = monumentDegreesToRadians(b[0]);
+  const lat2 = monumentDegreesToRadians(b[1]);
+  const deltaLat = lat2 - lat1;
+  const deltaLon = lon2 - lon1;
+
+  const haversine =
+    Math.sin(deltaLat / 2) ** 2 +
+    Math.cos(lat1) *
+      Math.cos(lat2) *
+      Math.sin(deltaLon / 2) ** 2;
+
+  return 2 * earthRadiusMetres * Math.atan2(
+    Math.sqrt(haversine),
+    Math.sqrt(1 - haversine)
+  );
+}
+
+function monumentMeasurementTotalDistanceMetres(coordinates = []) {
+  let total = 0;
+
+  for (let index = 1; index < coordinates.length; index += 1) {
+    total += monumentDistanceMetres(
+      coordinates[index - 1],
+      coordinates[index]
+    );
+  }
+
+  return total;
+}
+
+function monumentMeasurementLastSegmentMetres(
+  coordinates = []
+) {
+  if (coordinates.length < 2) return 0;
+
+  const lastIndex = coordinates.length - 1;
+
+  return monumentDistanceMetres(
+    coordinates[lastIndex - 1],
+    coordinates[lastIndex]
+  );
+}
+
+function monumentPolygonAreaSquareMetres(coordinates = []) {
+  if (!Array.isArray(coordinates) || coordinates.length < 3) {
+    return 0;
+  }
+
+  const earthRadiusMetres = 6371008.8;
+  let total = 0;
+
+  for (let index = 0; index < coordinates.length; index += 1) {
+    const current = coordinates[index];
+    const next = coordinates[(index + 1) % coordinates.length];
+    const lon1 = monumentDegreesToRadians(current[0]);
+    const lon2 = monumentDegreesToRadians(next[0]);
+    const lat1 = monumentDegreesToRadians(current[1]);
+    const lat2 = monumentDegreesToRadians(next[1]);
+
+    total += (lon2 - lon1) * (
+      2 + Math.sin(lat1) + Math.sin(lat2)
+    );
+  }
+
+  return Math.abs(
+    total * earthRadiusMetres * earthRadiusMetres / 2
+  );
+}
+
+function monumentFormatDistance(metres) {
+  const value = Number(metres || 0);
+
+  if (value >= 1000) {
+    return `${(value / 1000).toLocaleString(undefined, {
+      maximumFractionDigits: 2
+    })} km`;
+  }
+
+  return `${value.toLocaleString(undefined, {
+    maximumFractionDigits: 1
+  })} m`;
+}
+
+function monumentFormatArea(squareMetres) {
+  const value = Number(squareMetres || 0);
+
+  if (value >= 1000000) {
+    return `${(value / 1000000).toLocaleString(undefined, {
+      maximumFractionDigits: 2
+    })} km²`;
+  }
+
+  if (value >= 10000) {
+    return `${(value / 10000).toLocaleString(undefined, {
+      maximumFractionDigits: 2
+    })} ha`;
+  }
+
+  return `${value.toLocaleString(undefined, {
+    maximumFractionDigits: 1
+  })} m²`;
+}
+
+function measurementPanel() {
+  const monumentMeasurementResult=$('viewerMeasurementResult'),monumentMeasurementInstruction=$('viewerMeasurementInstruction');
+  const monumentMeasurementMode=measurementMode?.replace('measure-','')||null,monumentMeasurementCoordinates=measurementPoints,monumentMeasurementIsActive=!!measurementMode&&auxMode===measurementMode;
+  for(const [id,m] of [['viewerMeasureDistanceBtn','measure-distance'],['viewerMeasureAreaBtn','measure-area'],['viewerMeasurePointBtn','measure-point']]){$(id).classList.toggle('is-active',measurementMode===m);$(id).setAttribute('aria-pressed',String(measurementMode===m));}
+  const t=(key,fallback)=>fallback,escapeHtml=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const clearMonumentMeasurement=()=>{stopAux();measurementMode=null;measurementPoints=[];measureFeatures=[];auxSource('extent-measure',[]);measurementPanel();controls();};
+  const svgCopyIcon=window.svgCopyIcon;
+
+  if (!monumentMeasurementResult || !monumentMeasurementInstruction) {
+    return;
+  }
+
+  const coordinateCount = monumentMeasurementCoordinates.length;
+  monumentMeasurementInstruction.hidden = false;
+  monumentMeasurementResult.hidden = false;
+
+  if (monumentMeasurementMode === "point") {
+    monumentMeasurementInstruction.textContent =
+      monumentMeasurementIsActive
+        ? t(
+            "point_coordinates_instruction",
+            "Click a point on the map to read its coordinates."
+          )
+        : t(
+            "point_coordinates_complete",
+            "Point coordinates selected."
+          );
+
+    const coordinate =
+      monumentMeasurementCoordinates[0];
+
+    monumentMeasurementResult.hidden = false;
+
+    if (!coordinate) {
+      monumentMeasurementResult.innerHTML = `
+        <span class="viewer-measurement-placeholder">
+          ${escapeHtml(
+            t(
+              "point_coordinates_click_map",
+              "Click a point on the map."
+            )
+          )}
+        </span>
+      `;
+
+      return;
+    }
+
+    const longitude =
+      Number(coordinate[0]).toFixed(6);
+
+    const latitude =
+      Number(coordinate[1]).toFixed(6);
+
+    monumentMeasurementResult.innerHTML = `
+      <div class="viewer-coordinate-result">
+        <div class="viewer-coordinate-row">
+          <span>
+            ${escapeHtml(
+              t("longitude", "Longitude")
+            )}
+          </span>
+
+          <strong>
+            ${escapeHtml(longitude)}
+          </strong>
+        </div>
+
+        <div class="viewer-coordinate-row">
+          <span>
+            ${escapeHtml(
+              t("latitude", "Latitude")
+            )}
+          </span>
+
+          <strong>
+            ${escapeHtml(latitude)}
+          </strong>
+        </div>
+      </div>
+
+      <div class="viewer-coordinate-result-actions">
+        <button
+          type="button"
+          class="viewer-coordinate-icon-btn viewer-coordinate-clear-btn"
+          data-monument-clear-measurement
+          title="${escapeHtml(
+            t(
+              "clear_measurement",
+              "Clear measurement"
+            )
+          )}"
+          aria-label="${escapeHtml(
+            t(
+              "clear_measurement",
+              "Clear measurement"
+            )
+          )}"
+        >
+          ×
+        </button>
+
+        <button
+          type="button"
+          class="viewer-coordinate-icon-btn viewer-coordinate-copy-btn"
+          data-monument-copy-coordinate
+          title="${escapeHtml(
+            t(
+              "copy_coordinates",
+              "Copy coordinates"
+            )
+          )}"
+          aria-label="${escapeHtml(
+            t(
+              "copy_coordinates",
+              "Copy coordinates"
+            )
+          )}"
+        >
+          ${svgCopyIcon()}
+        </button>
+      </div>
+    `;
+
+    monumentMeasurementResult
+      .querySelector(
+        "[data-monument-copy-coordinate]"
+      )
+      ?.addEventListener(
+        "click",
+        async (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+
+          try {
+            await navigator.clipboard.writeText(
+              `${longitude}, ${latitude}`
+            );
+
+            if (
+              typeof showToast === "function"
+            ) {
+              showToast(
+                t(
+                  "coordinates_copied",
+                  "Coordinates copied"
+                )
+              );
+            }
+          } catch (error) {
+            console.warn(
+              "Could not copy coordinates:",
+              error
+            );
+          }
+        }
+      );
+
+    monumentMeasurementResult
+      .querySelector(
+        "[data-monument-clear-measurement]"
+      )
+      ?.addEventListener(
+        "click",
+        (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+
+          clearMonumentMeasurement();
+        }
+      );
+
+    return;
+  }
+
+  if (!monumentMeasurementMode) {
+    monumentMeasurementInstruction.textContent = t(
+      "select_measurement_type",
+      "Select a measurement type."
+    );
+
+    monumentMeasurementResult.innerHTML = `
+      <span class="viewer-measurement-placeholder">
+        ${escapeHtml(t(
+          "measurement_result_placeholder",
+          "Measurement will appear here."
+        ))}
+      </span>
+    `;
+    return;
+  }
+
+  if (monumentMeasurementMode === "distance") {
+    monumentMeasurementInstruction.textContent = monumentMeasurementIsActive
+      ? t(
+          "measure_distance_instruction",
+          "Click to add points. Right-click to finish."
+        )
+      : t(
+          "distance_measurement_complete",
+          "Distance measurement complete."
+        );
+
+    if (coordinateCount < 2) {
+      monumentMeasurementResult.innerHTML = `
+        <span class="viewer-measurement-placeholder">
+          ${escapeHtml(t(
+            "measurement_add_points",
+            "Add points on the map."
+          ))}
+        </span>
+      `;
+      return;
+    }
+
+    const distance = monumentMeasurementTotalDistanceMetres(
+      monumentMeasurementCoordinates
+    );
+
+    const lastSegment = monumentMeasurementLastSegmentMetres(
+      monumentMeasurementCoordinates
+    );
+
+    monumentMeasurementResult.innerHTML = `
+      <strong>
+        ${escapeHtml(monumentFormatDistance(distance))}
+      </strong>
+
+      <span class="viewer-measurement-result-label">
+        ${escapeHtml(t("total_distance", "Total distance"))}
+      </span>
+
+      ${
+        coordinateCount >= 3
+          ? `
+            <span class="viewer-measurement-result-secondary">
+              <span class="viewer-measurement-secondary-label">
+                ${escapeHtml(t("last_segment", "Last segment"))}
+              </span>
+
+              <span class="viewer-measurement-secondary-value">
+                ${escapeHtml(monumentFormatDistance(lastSegment))}
+              </span>
+            </span>
+          `
+          : ""
+      }
+
+      <button
+        type="button"
+        class="viewer-measurement-clear-inline"
+        data-monument-clear-measurement
+        title="${escapeHtml(t("clear_measurement", "Clear measurement"))}"
+        aria-label="${escapeHtml(t("clear_measurement", "Clear measurement"))}"
+      >
+        ×
+      </button>
+    `;
+
+    monumentMeasurementResult
+      .querySelector("[data-monument-clear-measurement]")
+      ?.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        clearMonumentMeasurement();
+      });
+
+    return;
+  }
+
+  monumentMeasurementInstruction.textContent = monumentMeasurementIsActive
+    ? t(
+        "measure_area_instruction",
+        "Click to add at least three points. Click the first point or right-click to finish."
+      )
+    : t(
+        "area_measurement_complete",
+        "Area measurement complete."
+      );
+
+  if (coordinateCount < 3) {
+    monumentMeasurementResult.innerHTML = `
+      <span class="viewer-measurement-placeholder">
+        ${escapeHtml(t(
+          "measurement_add_three_points",
+          "Add at least three points."
+        ))}
+      </span>
+    `;
+    return;
+  }
+
+  const area = monumentPolygonAreaSquareMetres(
+    monumentMeasurementCoordinates
+  );
+
+  const perimeter = monumentMeasurementTotalDistanceMetres([
+    ...monumentMeasurementCoordinates,
+    monumentMeasurementCoordinates[0]
+  ]);
+
+  monumentMeasurementResult.innerHTML = `
+    <strong>${escapeHtml(monumentFormatArea(area))}</strong>
+    <span>
+      ${escapeHtml(t("area", "Area"))} ·
+      ${escapeHtml(t("perimeter", "Perimeter"))}:
+      ${escapeHtml(monumentFormatDistance(perimeter))}
+    </span>
+    <button
+      type="button"
+      class="viewer-measurement-clear-inline"
+      data-monument-clear-measurement
+      title="${escapeHtml(t("clear_measurement", "Clear measurement"))}"
+      aria-label="${escapeHtml(t("clear_measurement", "Clear measurement"))}"
+    >
+      ×
+    </button>
+  `;
+
+  monumentMeasurementResult
+    .querySelector("[data-monument-clear-measurement]")
+    ?.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      clearMonumentMeasurement();
+    });
+}
+
+
+ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>{$('bootMessage').hidden=false;$('bootMessage').textContent=e.message||'Could not load the extent editor.';}));
+})();

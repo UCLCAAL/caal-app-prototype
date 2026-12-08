@@ -1,0 +1,8 @@
+.extent-workspaces {position:relative;}
+.extent-workspaces > summary {cursor:pointer;list-style:none;}
+.extent-workspaces > summary::-webkit-details-marker {display:none;}
+.extent-workspaces-menu {position:absolute; top:calc(100% + .3rem);right:0; z-index:100; display:flex;align-items:center;gap:.55rem;white-space:nowrap;background:#fff;border:1px solid #d6dde3;border-radius:4px;padding:.65rem .8rem;box-shadow:0 3px 12px #0002;font-size:.85rem;}
+.extent-workspaces:not([open]) .extent-workspaces-menu {display:none;}
+.extent-workspaces-menu a {color:var(--accent,#426b5d);text-decoration:none;}
+.extent-workspaces-menu [aria-disabled=true] {color:#8b9295;cursor:default;}
+.extent-workspaces[hidden]{display:none!important}.extent-workspaces-menu{max-width:calc(100vw - 2rem);overflow-x:auto;}
