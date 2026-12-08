@@ -2,6 +2,7 @@ const express = require('express');
 const pool = require('./db');
 const { buildSessionFromRow, resolveLabelWithFallback, normaliseLanguage } = require('./session');
 const router = express.Router();
+const {getViewerAccessPolicy}=require('./viewerAccess');
 const fail = (status, message) => Object.assign(new Error(message), {status});
 const wrap = fn => (req,res,next) => Promise.resolve(fn(req,res,next)).catch(next);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -15,6 +16,7 @@ async function authorise(req,res,next) {
   if(!row || String(s.user.workspace_code).trim().toLowerCase()!=='caal' || Number(row.access_level)<3) throw fail(403,'This workspace is available to CAAL team members with access level 3 or higher.');
   const fresh=buildSessionFromRow(row);
   req.actor=String(fresh.user.user_id);
+  req.extentSession=fresh;
   req.reviewer=fresh.permissions.can_promote===true;
   req.extentAdmin=req.reviewer;
   if(req.method!=='GET' && req.method!=='HEAD') {
@@ -58,6 +60,25 @@ router.get('/reference-snap/:layer',wrap(async(req,res)=>{
   SELECT n,points,CASE WHEN n<=12000 AND points<=100000 THEN (SELECT json_agg(ST_AsGeoJSON(g,15)::json) FROM parts WHERE NOT ST_IsEmpty(g)) END AS geometries FROM stats`,b);
   if(Number(rows[0].n)>12000||Number(rows[0].points)>100000) throw fail(413,'Too many reference coordinates. Zoom in further.');
   res.json({geometries:rows[0].geometries||[]});
+}));
+// Read-only chronology snapshot, restricted to the central catalogue and the existing Viewer policy.
+router.get('/monument-chronology',wrap(async(req,res)=>{
+  const policy=getViewerAccessPolicy(req.extentSession);
+  if(!policy.can_view || !policy.can_view_precise_geometry || !policy.allowed_scopes.includes('all_caal')) throw fail(403,'Viewer access required.');
+  const {rows}=await spatialQuery(`SELECT m.id, m."CAAL_ID" AS caal_id,
+    COALESCE(NULLIF(m."Primary Name (English)",''),m."Primary Name",m."CAAL_ID") AS name,
+    m."Start Date" AS start_year,m."End Date" AS end_year,
+    m."Descriptive Date" AS descriptive_date,
+    m.cultural_periods_arr AS period_ids,
+    CASE WHEN m.geom IS NOT NULL AND NOT ST_IsEmpty(m.geom) THEN ST_X(m.geom) END AS lng,
+    CASE WHEN m.geom IS NOT NULL AND NOT ST_IsEmpty(m.geom) THEN ST_Y(m.geom) END AS lat
+    FROM ui.mv_monuments_caal m
+    WHERE EXISTS (SELECT 1 FROM ui.mv_resource_viewer_base v
+      WHERE v.record_type='monument' AND v.source_schema='public' AND v.source_table='CAAL_Monuments'
+        AND v.source_row_id=m.id::text)
+    ORDER BY m.id LIMIT 100001`,[]);
+  if(rows.length>100000)throw fail(413,'Chronology snapshot exceeds the current limit.');
+  res.json({records:rows});
 }));
 router.get('/concepts',wrap(async(req,res)=>{
   const lang = normaliseLanguage(req.query.lang);
@@ -116,12 +137,29 @@ async function partitionFootprint(db,json){
 }
 router.post('/geometry-operation',wrap(async(req,res)=>{
  const b=req.body||{},operation=b.operation;
- if(!['split','merge','footprint'].includes(operation))throw fail(400,'Unknown geometry operation.');
+ if(!['split','merge','footprint','simplify','buffer'].includes(operation))throw fail(400,'Unknown geometry operation.');
  const [json]=data({geometry:b.geometry,title:'Preview',extent_type:'political_control',method:'expert'});
  const p=JSON.parse(json).coordinates;
  if(operation==='footprint')return res.json({geometry:await partitionFootprint({query:spatialQuery},json)});
  const valid=async g=>{const q=await spatialQuery('SELECT ST_IsValid(ST_SetSRID(ST_GeomFromGeoJSON($1),4326)) AS valid',[JSON.stringify(g)]);return q.rows[0].valid;};
  const poly=i=>({type:'Polygon',coordinates:p[i]});
+ if(operation==='simplify'||operation==='buffer'){
+  const distance=b.distance;
+  if(!Number.isInteger(b.index)||!p[b.index]||typeof distance!=='number'||!Number.isFinite(distance)||Math.abs(distance)>100000||Math.abs(distance)<1||(operation==='simplify'&&distance<0))throw fail(400,'Choose an outer boundary and a distance from 1 to 100,000 metres (signed for buffering).');
+  if(!await valid(poly(b.index)))throw fail(400,'The selected polygon is invalid.');
+  // Local azimuthal equidistant projection; regional offsets are approximate away from its centre.
+  const check=await spatialQuery(`WITH g AS (SELECT ST_SetSRID(ST_GeomFromGeoJSON($1),4326) AS g) SELECT ST_XMax(g)-ST_XMin(g) AS width, ST_YMax(g)-ST_YMin(g) AS height, ST_X(ST_Centroid(ST_Envelope(g))) AS lon, ST_Y(ST_Centroid(ST_Envelope(g))) AS lat, ST_YMin(g) AS south, ST_YMax(g) AS north FROM g`,[JSON.stringify(poly(b.index))]);
+  const c=check.rows[0];if(Number(c.width)>=180||Number(c.height)>=150)throw fail(400,'This geometry spans a hemisphere or crosses the longitude seam. A global refinement method is required.');
+  const approximate=Number(c.width)>30||Number(c.height)>25||Number(c.south)<-80||Number(c.north)>80;
+  const proj=`+proj=aeqd +lat_0=${Number(c.lat)} +lon_0=${Number(c.lon)} +datum=WGS84 +units=m +no_defs`;
+  const operationSql=operation==='simplify'?'ST_SimplifyPreserveTopology(metric,$3)':'ST_Buffer(metric,$3)';
+  const q=await spatialQuery(`WITH src AS (SELECT ST_SetSRID(ST_GeomFromGeoJSON($1),4326) AS g), projected AS (SELECT g, ST_Transform(g,$2) AS metric FROM src), edited AS (SELECT g, ${operationSql} AS result FROM projected), restored AS (SELECT g, ST_Multi(ST_Transform(result,$2,4326)) AS result FROM edited) SELECT ST_IsEmpty(result) AS empty, ST_IsValid(result) AS valid, ST_AsGeoJSON(result,15)::json AS geometry, ST_Area(g::geography)/1000000 AS before_area, ST_Area(result::geography)/1000000 AS after_area, ST_NPoints(g) AS before_vertices, ST_NPoints(result) AS after_vertices, ST_NumInteriorRings(g) AS before_holes, (SELECT COALESCE(sum(ST_NumInteriorRings(d.geom)),0) FROM ST_Dump(result) d) AS after_holes FROM restored`,[JSON.stringify(poly(b.index)),proj,distance]);
+  const r=q.rows[0];if(!r||r.empty||!r.valid||r.geometry?.type!=='MultiPolygon')throw fail(400,'The operation would remove the entire polygon or produce invalid geometry. Try a smaller distance.');
+  const coordinates=p.slice();coordinates.splice(b.index,1,...r.geometry.coordinates);const geometry={type:'MultiPolygon',coordinates};
+  data({geometry,title:'Preview',extent_type:'political_control',method:'expert'});
+  if(b.partition===true)await partitionFootprint({query:spatialQuery},JSON.stringify(geometry));else if(!await valid(geometry))throw fail(400,'The result would overlap or invalidate another polygon. Try a smaller distance or merge areas first.');
+  return res.json({...r,geometry,approximate});
+ }
  if(operation==='split'){
   if(!Number.isInteger(b.index)||!p[b.index]||!Array.isArray(b.line)||b.line.length<2||b.line.length>1000||b.line.some(pt=>!Array.isArray(pt)||pt.length!==2||!pt.every(Number.isFinite)||Math.abs(pt[0])>180||Math.abs(pt[1])>90))throw fail(400,'Choose a polygon and draw a valid cut line.');
   if(!await valid(poly(b.index)))throw fail(400,'The selected polygon is invalid.');

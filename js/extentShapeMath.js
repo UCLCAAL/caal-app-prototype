@@ -1,0 +1,17 @@
+/* Local azimuthal equidistant coordinates, spherical Earth, metres. */
+(function(root){'use strict';const R=6371008.8,d=Math.PI/180;
+function local(center,p){const a=center[1]*d,b=p[1]*d,l=(p[0]-center[0])*d;const c=Math.acos(Math.max(-1,Math.min(1,Math.sin(a)*Math.sin(b)+Math.cos(a)*Math.cos(b)*Math.cos(l))));if(c>Math.PI/2)throw Error('Geometry is too large for this local transformation.');const k=c<1e-9?1:c/Math.sin(c);return [R*k*Math.cos(b)*Math.sin(l),R*k*(Math.cos(a)*Math.sin(b)-Math.sin(a)*Math.cos(b)*Math.cos(l))];}
+function world(center,p){const a=center[1]*d,l=center[0]*d,r=Math.hypot(...p),c=r/R;if(c>Math.PI/2)throw Error('Shape is too large.');if(!r)return [...center];const b=Math.asin(Math.sin(a)*Math.cos(c)+p[1]*Math.sin(c)*Math.cos(a)/r),x=l+Math.atan2(p[0]*Math.sin(c),r*Math.cos(a)*Math.cos(c)-p[1]*Math.sin(a)*Math.sin(c));const q=[x/d,b/d];if(Math.abs(q[0])>180||Math.abs(q[1])>85)throw Error('Shapes crossing the antimeridian or polar map limit are not supported.');return q;}
+// Web Mercator axes, expressed in approximate ground metres at the centre.
+function merc(p){return [R*p[0]*d,R*Math.log(Math.tan(Math.PI/4+p[1]*d/2))];}
+function unmerc(p){return [p[0]/R/d,(2*Math.atan(Math.exp(p[1]/R))-Math.PI/2)/d];}
+function mapLocal(center,p){const a=merc(center),b=merc(p),k=Math.cos(center[1]*d);return [(b[0]-a[0])*k,(b[1]-a[1])*k];}
+function mapWorld(center,p){const a=merc(center),k=Math.cos(center[1]*d),q=unmerc([a[0]+p[0]/k,a[1]+p[1]/k]);if(Math.abs(q[0])>180||Math.abs(q[1])>85)throw Error('Shape exceeds supported map limits.');return q;}
+function corners(a,b,square=false){const p=merc(a),q=merc(b);if(square){const n=Math.max(Math.abs(q[0]-p[0]),Math.abs(q[1]-p[1]));q[0]=p[0]+(q[0]<p[0]?-n:n);q[1]=p[1]+(q[1]<p[1]?-n:n);}const center=unmerc([(p[0]+q[0])/2,(p[1]+q[1])/2]),v=mapLocal(center,unmerc(q));return {center,w:Math.abs(v[0])*2,h:Math.abs(v[1])*2};}
+function rotate(p,angle){const a=angle*d;return [p[0]*Math.cos(a)+p[1]*Math.sin(a),-p[0]*Math.sin(a)+p[1]*Math.cos(a)];}
+function shape(center,type,w,h,angle){if(!(w>0&&h>0))throw Error('Enter positive dimensions.');if(type==='circle'||type==='square')h=w;const curve=type==='circle'||type==='ellipse';const pts=curve?Array.from({length:96},(_,i)=>[w/2*Math.cos(i*Math.PI/48),h/2*Math.sin(i*Math.PI/48)]):[[-w/2,-h/2],[w/2,-h/2],[w/2,h/2],[-w/2,h/2]];const ring=pts.map(p=>(curve?world:mapWorld)(center,rotate(p,angle)));return [[...ring,[...ring[0]]]];}
+function transform(poly,center,sx,sy,angle,offset=[0,0]){if(!(sx>0&&sy>0))throw Error('Scale must be positive.');return poly.map(r=>r.map(p=>{const q=local(center,p),v=rotate([q[0]*sx,q[1]*sy],angle);return world(center,[v[0]+offset[0],v[1]+offset[1]]);}));}
+function year(v){return v<0?`${-v} BCE`:`${v} CE`;}
+function ordinal(y){return y<0?y+1:y;} function historical(n){return n<=0?n-1:n;}
+function matches(r,a,b,relation,undated){if(r.start_year==null||r.end_year==null||r.start_year===''||r.end_year==='')return undated;const s=Number(r.start_year),e=Number(r.end_year);if(!Number.isInteger(s)||!Number.isInteger(e)||s===0||e===0||s>e)return undated;return relation==='within'?s>=a&&e<=b:relation==='throughout'?s<=a&&e>=b:s<=b&&e>=a;}
+const api={local,world,mapLocal,mapWorld,corners,shape,transform,year,ordinal,historical,matches};if(typeof module!=='undefined')module.exports=api;else root.ExtentShapeMath=api;})(typeof window!=='undefined'?window:globalThis);

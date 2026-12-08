@@ -156,3 +156,168 @@
 #extentApp .extent-import-row input[type=file]{min-width:0;flex:1;width:auto;}
 #extentApp .extent-import-row .extent-help{flex:none;}
 #extentApp .extent-io-row .action-btn{height:auto;box-sizing:border-box;align-self:stretch;}
+/* Local shape and timeline controls */
+#extentApp .extent-chrono-grid{display:grid;grid-template-columns:1fr 1fr;gap:.4rem}#extentApp .extent-chrono-grid input{width:100%;min-width:0;box-sizing:border-box}#extentApp #chronoFields{display:grid;gap:.5rem;margin-top:.5rem}#extentApp #chronoFields select{width:100%}#extentApp .extent-timeline{background:#fff;border-top:1px solid #cbd5cf;padding:.5rem .75rem;flex:none;min-width:0;color:#263238}#extentApp .extent-timeline-head{display:flex;align-items:center;gap:.5rem;margin-bottom:.3rem}#extentApp #timelineDate{margin-left:auto}#extentApp #timelineYear{flex:1;min-width:0}#extentApp #timelineWindow{width:auto;max-width:40%}#extentApp #timelineTracks{max-height:130px;overflow:auto}#extentApp .extent-timeline-track{display:grid;grid-template-columns:minmax(100px,40%) 1fr;align-items:center;gap:.5rem;width:100%;border:0;background:none;text-align:left;font:inherit;font-size:.75rem;padding:.2rem;cursor:pointer}#extentApp .extent-timeline-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#extentApp .extent-timeline-bar{position:relative;height:12px;background:#e7efeb;border-radius:2px;overflow:hidden}#extentApp .extent-timeline-duration{position:absolute;height:100%;background:#527368;border-radius:2px}#extentApp .extent-timeline-cursor{position:absolute;height:100%;width:2px;background:#263238}#extentApp #shapeMenu button{display:block;background:none;border:0;text-align:left;font:inherit;padding:.4rem;cursor:pointer;width:100%}#extentApp #shapeMenu button:hover{background:#e7efeb}#extentApp .extent-shape-field{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin:.3rem 0}#extentApp .extent-shape-field input{width:6rem;min-width:0}#extentApp #geometryGuideText,#extentApp #auxText{white-space:pre-line}
+#extentApp .map-pane-body{min-height:140px}#extentApp #extentTimeline .action-btn{padding:.3rem .55rem;flex:none}#extentApp #shapeMenu summary{display:flex;align-items:center;gap:.2rem}#extentApp #shapeMenu>div{min-width:9rem}#extentApp #shapeMenu button:disabled{opacity:.5;cursor:default}#extentApp #chronoClear{justify-self:start}
+#extentApp .extent-shape-handle{width:14px;height:14px;box-sizing:border-box;border:2px solid #db2777;background:#fff;border-radius:3px;cursor:move;display:grid;place-items:center;color:#be185d;font-size:13px;line-height:1}#extentApp .extent-shape-center,#extentApp .extent-shape-rotate{width:22px;height:22px;border-radius:50%}#extentApp .extent-shape-rotate{cursor:grab}
+
+/* Anchor preset choices inside the drawing toolbar, not to its left edge. */
+#extentApp .extent-compact-draw { position: relative; }
+#extentApp #shapeMenu { position: static; }
+#extentApp #shapeMenu > div {
+  left: 0; right: auto; top: calc(100% + 4px);
+  width: 11rem; min-width: 0; max-width: 100%;
+  z-index: 40; color: var(--text, #263238);
+  background: #fff;
+}
+#extentApp #shapeMenu > div > button {
+  display: flex; align-items: center; gap: .5rem;
+  box-sizing: border-box; color: inherit; min-width: 0;
+  white-space: normal; border-radius: 3px;
+}
+#extentApp #shapeMenu > div > button:focus-visible { outline: 2px solid var(--accent, #527368); outline-offset: -2px; }
+#extentApp #shapeMenu > div > button svg { flex: 0 0 18px; }
+#extentApp .extent-histogram{margin:.4rem 0 .6rem;min-width:0}#extentApp .extent-histogram-title{font-size:.78rem;font-weight:600;margin-bottom:.2rem}#extentApp .extent-histogram-plot{display:flex;align-items:stretch;height:60px;gap:1px;border-bottom:1px solid #aebbb4}#extentApp .extent-histogram-bin{position:relative;display:flex;align-items:flex-end;min-width:0;padding:0;border:0;border-radius:0;background:#f1f4f2;cursor:pointer}#extentApp .extent-histogram-bin.is-current{background:#f6dce9}#extentApp .extent-histogram-bar{display:block;width:100%;background:#527368;pointer-events:none}#extentApp .extent-histogram-bin.is-current .extent-histogram-bar{background:#bd286d}#extentApp .extent-histogram-bin:focus-visible{outline:2px solid #263238;outline-offset:1px;z-index:1}#extentApp .extent-histogram-axis{display:flex;justify-content:space-between;font-size:.72rem;color:#53615b}
+
+#extentApp .timeline-options{flex-wrap:wrap;font-size:.8rem}#extentApp .timeline-options select{max-width:100%;width:auto}#extentApp #timelineCustom input{width:7rem}#extentApp #timelineCustom[hidden]{display:none}#extentApp .extent-compact-track{position:relative;height:8px;background:#edf1ee;margin:3px 0}#extentApp .extent-compact-duration{position:absolute;height:8px;min-width:3px;background:#527368;border:0;border-radius:1px;padding:0;cursor:pointer}#extentApp .extent-compact-duration:focus-visible{outline:2px solid #263238;z-index:2}#extentApp .extent-timeline-cursor{pointer-events:none;background:#bd286d}#extentApp .extent-histogram-plot{gap:0}#extentApp .extent-histogram-bar{background:#a96c55}#extentApp .extent-histogram-bin.is-current .extent-histogram-bar{background:#bd286d}
+
+/* Compact timeline refinement */
+#extentApp #timelineYear,#extentApp .timeline-options input[type=checkbox]{accent-color:#527368}
+#extentApp .timeline-help{position:relative;flex:none}
+#extentApp .timeline-help .extent-help-text{width:min(22rem,70vw);z-index:50;top:auto;bottom:calc(100% + 5px);background:#fff;color:#263238}
+#extentApp .timeline-help p{margin:.45rem 0 0}
+#extentApp .extent-histogram-plot{margin-top:1.15rem;overflow:visible}
+#extentApp .timeline-bin-count{position:absolute;bottom:calc(100% + 2px);left:50%;transform:translateX(-50%);color:#bd286d;font-size:.8rem;font-weight:700;white-space:nowrap;pointer-events:none;z-index:2}
+.timeline-white-tooltip{position:fixed;z-index:9999;max-width:min(25rem,calc(100vw - 16px));box-sizing:border-box;background:#fff;color:#263238;border:1px solid #cbd5cf;border-radius:4px;padding:.45rem .65rem;box-shadow:0 2px 8px #0002;font-size:.8rem;line-height:1.4;pointer-events:none;overflow-wrap:anywhere}
+
+#periodMonuments { margin-top: 8px; align-self: flex-start; white-space: normal; }
+#periodMonuments[aria-pressed="true"] { background: #527368; color: white; border-color: #527368; }
+#periodMonumentsStatus { font-size: .85em; margin-top: 5px; color: #52665c; }
+
+#extentApp #exportDialog { max-width: min(420px, 90vw); padding: 1rem; border: 1px solid #c7d0cb; border-radius: 6px; }
+#extentApp #exportDialog h3 { margin: 0 0 .75rem; }
+#extentApp #exportDialog .extent-compact-actions { justify-content: flex-end; margin-top: .75rem; }
+#extentApp #exportDialog::backdrop { background: rgba(0,0,0,.3); }
+#extentApp #duplicateGeometry[hidden], #extentApp #periodMonuments[hidden], #extentApp #clearHistoryMap[hidden] { display: none !important; }
+
+#extentApp #periodMonuments { display: inline-flex; align-items: center; gap: .5rem; border: 1px solid #527368; color: #426b5d; background: #fff; text-align: left; }
+#extentApp #periodMonuments svg { width: 1.15em; height: 1.15em; flex: 0 0 auto; }
+#extentApp #periodMonuments:hover { background: #edf3ef; }
+#extentApp #periodMonuments[aria-pressed="true"] { background: #527368; color: #fff; border-color: #527368; }
+#extentApp #periodMonuments:focus-visible { outline: 2px solid #527368; outline-offset: 2px; }
+
+.extent-period-monument-row { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; margin-top: 8px; }
+#extentApp .extent-period-monument-row #periodMonuments { margin-top: 0; align-self: center; }
+#periodMonumentsStatus { margin-top: 0; font-weight: 600; }
+#periodMonumentsStatus[hidden] { display: none !important; }
+.extent-monument-date { display: block; margin-top: 2px; }
+
+#extentApp .extent-map-key{position:relative;pointer-events:auto;background:rgba(255,255,255,.94);color:#253238;border:1px solid #d5dcd8;border-radius:5px;box-shadow:0 2px 8px #0003;padding:10px 12px;min-width:180px;max-width:min(260px,60vw);max-height:35vh;overflow:auto;font-size:.78rem;line-height:1.3}
+#extentApp .extent-map-key.legend-collapsed{min-width:0;padding:0;background:transparent;border:0;box-shadow:none;overflow:visible}
+#extentApp .extent-map-key [hidden]{display:none!important}
+#extentApp .extent-map-key .legend-header{margin-bottom:4px}
+#extentApp .extent-map-key .legend-hide-btn{flex:none}
+
+#extentApp .extent-map-key[hidden]{display:none}#extentApp #extentMapKeyItems{display:flex;flex-direction:column;gap:.15rem;margin-top:.35rem}#extentApp .extent-key-row{display:flex;align-items:center;gap:.45rem;text-align:left;font:inherit;color:inherit;border:1px solid transparent;border-radius:3px;background:transparent;padding:.2rem .15rem}#extentApp button.extent-key-row{cursor:pointer}#extentApp button.extent-key-row[aria-pressed=true]{border-color:#527368;background:#edf3ef}#extentApp .extent-key-swatch{display:inline-block;flex:0 0 15px;height:11px;border:2px solid var(--key-color);background:color-mix(in srgb,var(--key-color) 25%,white);box-sizing:border-box}#extentApp .extent-key-swatch.point{border-radius:50%;background:var(--key-color);flex-basis:10px;height:10px;margin:0 2.5px}#extentApp .extent-key-swatch.line,#extentApp .extent-key-swatch.dash{height:0;border:0;border-top:2px solid var(--key-color);background:none}#extentApp .extent-key-swatch.dash{border-top-style:dashed}
+
+#extentApp .extent-inline-settings{position:relative;display:inline-block}#extentApp .extent-inline-settings[hidden]{display:none}#extentApp .extent-inline-settings summary{list-style:none;cursor:pointer;border:1px solid #d1d5d2;border-radius:5px;padding:5px 9px;color:#426b5d;background:#fff}#extentApp .extent-inline-settings summary::-webkit-details-marker{display:none}#extentApp .extent-inline-settings>div{position:absolute;right:0;top:auto;bottom:100%;z-index:100;background:white;border:1px solid #d1d5d2;border-radius:6px;padding:10px;min-width:220px;box-shadow:0 2px 8px #0002}#extentApp #periodMatchSettings>div{bottom:auto;top:100%;right:0}#extentApp .extent-inline-settings label{display:block;margin:5px 0}#extentApp .extent-inline-settings select{display:block;width:100%;margin-top:4px}#extentApp .extent-inline-settings input{accent-color:#527368}
+
+/* Compact matching menu, consistent with the extent controls. */
+#extentApp #periodMatchSettings>summary{display:flex;align-items:center;justify-content:center;min-height:32px;box-sizing:border-box}
+#extentApp #periodMatchSettings[open]>summary{background:#edf3ef;border-color:#527368}
+#extentApp #periodMatchSettings>.period-match-panel{width:280px;max-width:calc(100vw - 32px);min-width:0;box-sizing:border-box;padding:12px;font-size:13px;line-height:1.4;z-index:110;right:0}
+#extentApp .period-match-heading{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e0e5e2;padding-bottom:7px;margin-bottom:9px;color:#344b42}
+#extentApp .period-match-heading button{padding:0 7px;font-size:18px;line-height:1.2}
+#extentApp .period-match-label{font-size:12px;color:#53635d;font-weight:600}
+#extentApp #periodMatchMode{font-size:13px;padding:6px;min-height:32px}
+#extentApp .period-match-check,#extentApp .period-tree-row{display:flex;align-items:flex-start;gap:7px;margin:0;padding:5px 3px;font-size:13px;line-height:1.35;cursor:pointer}
+#extentApp .period-match-check{margin-top:9px;font-weight:600;border-top:1px solid #e0e5e2;padding-top:9px}
+#extentApp .period-match-check input,#extentApp .period-tree-row input{flex:0 0 auto;width:14px;height:14px;margin:2px 0 0;accent-color:#527368}
+#extentApp .period-match-tree{max-height:220px;overflow:auto;background:#f7f9f8;border:1px solid #e0e5e2;border-radius:4px;padding:5px;margin-top:5px}
+#extentApp .period-tree-row:hover{background:#e8efeb}
+#extentApp .period-tree-root{font-weight:600;color:#426b5d;padding:5px 3px;font-size:13px}
+#extentApp .period-tree-branch{margin-left:12px;padding-left:6px;border-left:1px solid #d4dfd8}
+#extentApp .period-match-hint{font-size:11px;color:#62716a;margin:7px 0 0}
+#extentApp #periodHierarchyOptions[hidden],#extentApp #periodMatchTree[hidden]{display:none!important}
+
+#extentApp .extent-map-guide{max-height:calc(100% - 10px);overflow-y:auto;overscroll-behavior:contain}
+#extentApp .extent-map-guide-heading strong{flex:1;min-width:0}
+#extentApp .extent-map-guide-heading .extent-guide-grip{display:inline-flex;align-items:center;justify-content:center;flex:none;cursor:grab;touch-action:none;color:#527368;padding:3px;align-self:flex-start}
+#extentApp .extent-guide-grip:active{cursor:grabbing}
+#extentApp .extent-guide-grip svg{fill:currentColor}
+
+/* Phase 1.9.7: compact chronological zoom and viewport-safe guides. */
+#extentApp #timelineZoomStatus{font-size:.75rem;color:#527368}
+#extentApp #timelineZoomStatus:empty{display:none}
+#extentApp .extent-map-guide{max-width:calc(100% - 12px);max-height:calc(100% - 12px);overflow:auto;box-sizing:border-box}
+#extentApp .extent-guide-grip:focus-visible{outline:2px solid #527368;outline-offset:2px}
+#extentApp #timelineZoom:disabled,#extentApp #timelineResetZoom:disabled{opacity:.55}
+@media(max-width:720px){#extentApp .extent-timeline-head{flex-wrap:wrap}#extentApp #timelineYear{min-width:90px}#extentApp .extent-timeline{padding:.35rem .5rem}}
+
+/* Phase 1.9.7b: range selection and compact chronological controls. */
+#extentApp .extent-timeline{padding:.6rem .85rem .45rem}
+#extentApp .extent-timeline-head{gap:.45rem;margin-bottom:.4rem}
+#extentApp #timelineSelectionCount{margin-left:auto;font-size:.78rem;color:#9c2f66;font-weight:600}
+#extentApp #timelineDate{margin-left:0;font-size:.9rem;white-space:nowrap}
+#extentApp .timeline-dual-range{position:relative;flex:1;min-width:100px;height:30px;--range-start:0%;--range-end:100%;margin:0 4px}
+#extentApp .timeline-range-track{position:absolute;left:8px;right:8px;top:12px;height:6px;border-radius:4px;background:linear-gradient(to right,#dce3df 0%,#dce3df var(--range-start),#527368 var(--range-start),#527368 var(--range-end),#dce3df var(--range-end),#dce3df 100%);pointer-events:none}
+#extentApp #timelineYear,#extentApp #timelineEndYear{appearance:none;-webkit-appearance:none;position:absolute;inset:0;width:100%;min-width:0;margin:0;height:30px;background:transparent;pointer-events:none;outline:none}
+#extentApp .timeline-dual-range input::-webkit-slider-runnable-track{height:30px;background:transparent}
+#extentApp .timeline-dual-range input::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:16px;height:16px;margin-top:7px;border:2px solid #fff;border-radius:50%;background:#527368;box-shadow:0 0 0 1px #527368;pointer-events:auto;cursor:ew-resize}
+#extentApp .timeline-dual-range input::-moz-range-track{height:30px;background:transparent}
+#extentApp .timeline-dual-range input::-moz-range-thumb{width:14px;height:14px;border:2px solid #fff;border-radius:50%;background:#527368;box-shadow:0 0 0 1px #527368;pointer-events:auto;cursor:ew-resize}
+#extentApp .timeline-dual-range input:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 3px #a3bcb0}
+#extentApp .timeline-dual-range input:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px #a3bcb0}
+#extentApp .timeline-dual-range input:disabled{opacity:.55}
+#extentApp .timeline-options{align-items:flex-start;gap:.45rem .65rem}
+#extentApp .timeline-options>label{padding:.35rem 0;white-space:nowrap}
+#extentApp .timeline-domain-controls{display:flex;flex-direction:column;align-items:flex-start;gap:2px}
+#extentApp .timeline-options select,#extentApp #timelineWindow{border:1px solid #cbd5cf;border-radius:4px;background:#fff;padding:.35rem .45rem;font:inherit;color:inherit;height:auto}
+#extentApp .timeline-options .action-btn{font-size:.78rem;white-space:nowrap;padding:.35rem .55rem}
+#extentApp .extent-histogram{margin:.15rem 0 .45rem}
+#extentApp .extent-histogram-title{margin-bottom:.3rem}
+#extentApp .extent-histogram-plot{margin-top:.65rem;touch-action:none;user-select:none;cursor:crosshair}
+#extentApp .extent-histogram-bin{cursor:crosshair}
+#extentApp .extent-timeline-cursor{background:#bd286d;opacity:.14}
+#extentApp #timelineZoomStatus{align-self:center}
+@media(max-width:720px){#extentApp #timelineSelectionCount{margin-left:0}#extentApp #timelineDate{white-space:normal}#extentApp .timeline-dual-range{min-width:90px}}
+
+#extentApp .extent-histogram-heading{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin:.15rem 0 0}
+#extentApp .extent-histogram-heading .extent-histogram-title{margin:0}
+#extentApp .timeline-refresh-icon{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;flex:none;border:1px solid #cbd5cf;border-radius:50%;background:#fff;color:#527368;cursor:pointer}
+#extentApp .timeline-refresh-icon:hover:not(:disabled){background:#edf1ee}
+#extentApp .timeline-refresh-icon:focus-visible{outline:2px solid #527368;outline-offset:2px}
+#extentApp .timeline-refresh-icon:disabled{opacity:.5;cursor:default}
+#extentApp .timeline-refresh-icon[aria-busy="true"] svg{animation:extent-refresh-spin 1s linear infinite}
+@keyframes extent-refresh-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){#extentApp .timeline-refresh-icon[aria-busy="true"] svg{animation:none}}
+
+/* Phase 1.9.7d: distinguish domain, map interval and chart controls. */
+#extentApp .timeline-heading-spacer{flex:1;min-width:0}
+#extentApp .timeline-control-label{font-size:.76rem;font-weight:600;color:#52635b;white-space:nowrap}
+#extentApp .timeline-domain-row,#extentApp .timeline-playback-row,#extentApp .timeline-map-heading{flex-wrap:wrap;align-items:center;gap:.4rem .55rem}
+#extentApp .timeline-domain-row>label{white-space:nowrap}
+#extentApp .timeline-map-group{border-top:1px solid #e1e6e3;border-bottom:1px solid #e1e6e3;padding:.4rem 0 .25rem;margin:.3rem 0 .4rem}
+#extentApp .timeline-map-group .extent-timeline-head{margin-bottom:.2rem}
+#extentApp #timelineSelectionCount{margin-left:0}
+#extentApp #timelineDate{font-size:.84rem}
+#extentApp #timelineRange,#extentApp #timelineBinSize,#extentApp #timelineWindow{border:1px solid #cbd5cf;border-radius:4px;background:#fff;padding:.25rem .4rem;font:inherit;font-size:.78rem;color:inherit;height:auto}
+#extentApp .timeline-playback-row .action-btn{font-size:.78rem;padding:.25rem .5rem}
+#extentApp .extent-histogram-heading{justify-content:flex-start;flex-wrap:wrap;gap:.35rem}
+#extentApp .extent-histogram-heading .timeline-refresh-icon{width:25px;height:25px}
+#extentApp .extent-timeline-cursor[hidden]{display:none!important}
+
+/* Phase 1.9.7e: editable map interval and icon playback. */
+#extentApp #timelineDate{background:transparent;border:0;border-bottom:1px dotted #527368;padding:0 0 1px;color:inherit;font:inherit;font-size:.84rem;font-weight:700;cursor:pointer;text-align:left;white-space:normal}
+#extentApp #timelineDate:hover:not(:disabled){color:#527368;border-bottom-style:solid}
+#extentApp #timelineDate:focus-visible{outline:2px solid #527368;outline-offset:3px}
+#extentApp #timelineDateEditor[hidden]{display:none!important}
+#extentApp .timeline-date-editor{flex-wrap:wrap;align-items:center;gap:.35rem .55rem;padding:.25rem 0}
+#extentApp .timeline-date-editor label{display:flex;align-items:center;gap:.3rem;font-size:.78rem}
+#extentApp .timeline-date-editor input{width:8em;max-width:100%;border:1px solid #cbd5cf;border-radius:4px;padding:.25rem .4rem;font:inherit;color:inherit}
+#extentApp .timeline-date-editor small{font-size:.72rem;color:#52635b}
+#extentApp #timelineExactError{font-size:.75rem;color:#a12f38}
+#extentApp #timelineExactError:empty{display:none}
+#extentApp #timelinePlay{display:inline-flex;align-items:center;justify-content:center;min-width:32px;min-height:27px}
+
+#extentApp #timelineCustom {flex-wrap:wrap} #extentApp #timelineCustom small {font-size:.75rem;color:#58635e} #extentApp #timelineLimitsError {font-size:.75rem;color:#9b3030} #extentApp #timelineLimitsError:empty {display:none}
