@@ -744,6 +744,37 @@ function parseOptionalInteger(value) {
 // FILTER SQL BUILDERS
 // ========================================================
 
+// Central Viewer chronology: same inclusive historical dates and fallback as Extents.
+function viewerChronologyAllowed(session) {
+  return getSessionWorkspaceCode(session) === "caal" && getViewerAccessPolicy(session).can_view;
+}
+function viewerChronologyRange(req) {
+  const a = req.query.chronoFrom, b = req.query.chronoTo;
+  if (a === undefined && b === undefined) return null;
+  if (typeof a !== "string" || typeof b !== "string" || !/^-?\d+$/.test(a) || !/^-?\d+$/.test(b)) throw new Error("Invalid chronology interval");
+  const lo=Number(a), hi=Number(b);
+  if (!Number.isSafeInteger(lo)||!Number.isSafeInteger(hi)||!lo||!hi||lo>hi||lo< -10000000||hi>2100) throw new Error("Invalid chronology interval");
+  return [lo,hi];
+}
+function viewerChronologyUsable(a,b) {
+  return `COALESCE(${a} BETWEEN -10000000 AND 2100 AND ${b} BETWEEN -10000000 AND 2100 AND ${a} <> 0 AND ${b} <> 0 AND ${a} <= ${b},false)`;
+}
+function viewerChronologyYear(expr) {
+  return `CASE WHEN btrim(${expr}::text) ~ '^[+-]?[0-9]{1,12}$' THEN btrim(${expr}::text)::bigint END`;
+}
+function viewerChronologyIdsSql(lo,hi) {
+  const a='m."Start Date"', b='m."End Date"';
+  const valid=viewerChronologyUsable(a,b);
+  return `SELECT m.id::text FROM ui.mv_monuments_caal m
+    WHERE (${valid} AND ${a} <= ${hi} AND ${b} >= ${lo})
+      OR (NOT ${valid} AND EXISTS (
+        SELECT 1 FROM ui.v_lkp_cultural_periods_context cp
+        CROSS JOIN LATERAL (SELECT ${viewerChronologyYear('cp.date_from')} AS s, ${viewerChronologyYear('cp.date_to')} AS e) d
+        WHERE cp.concept_id = ANY(m.cultural_periods_arr)
+          AND ${viewerChronologyUsable('d.s','d.e')} AND d.s <= ${hi} AND d.e >= ${lo}
+      ))`;
+}
+
 function buildViewerWhereSql({
   req,
   session,
@@ -780,6 +811,29 @@ function buildViewerWhereSql({
     clauses.push(`${p}record_type = ANY($${index}::text[])`);
     values.push(recordTypes);
     index += 1;
+  }
+
+  // Exact concept IDs. Parent expansion is explicit in the client hierarchy.
+  const periodIds = unique(parseCsvParam(req.query.culturalPeriods));
+  if (periodIds.length) {
+    if (!viewerChronologyAllowed(session) || periodIds.length > 2000) {
+      clauses.push("false");
+    } else {
+      clauses.push(`(${p}record_type <> 'monument' OR (${p}source_schema = 'public' AND ${p}source_table = 'CAAL_Monuments' AND ${p}source_row_id IN (SELECT m.id::text FROM ui.mv_monuments_caal m WHERE m.cultural_periods_arr && $${index}::text[])))`);
+      values.push(periodIds);
+      index += 1;
+    }
+  }
+
+  const chronologyRange = viewerChronologyRange(req);
+  if (chronologyRange) {
+    if (!viewerChronologyAllowed(session)) {
+      clauses.push("false");
+    } else {
+      clauses.push(`${p}record_type = 'monument' AND ${p}source_schema = 'public' AND ${p}source_table = 'CAAL_Monuments' AND ${p}source_row_id IN (${viewerChronologyIdsSql(`$${index}::bigint`,`$${index+1}::bigint`)})`);
+      values.push(...chronologyRange);
+      index += 2;
+    }
   }
 
   const rawText = String(req.query.text || req.query.q || "").trim();
@@ -3109,6 +3163,61 @@ router.get("/labels", async (req, res) => {
   }
 });
 
+
+// Histogram population: ordinary Viewer filters, deliberately without the map interval.
+// Approved interpretations only; same central Viewer permission boundary.
+router.get("/cultural-periods", async (req,res) => {
+  const session=requireSession(req,res);
+  if (!session) return;
+  const policy=getViewerAccessPolicy(session);
+  if (!viewerChronologyAllowed(session) || !policy.can_view_precise_geometry || !policy.allowed_scopes.includes('all_caal')) return res.status(403).json({ok:false,error:"Central CAAL Viewer required"});
+  try {
+    const {rows}=await pool.query(`SELECT a.extent_id,a.concept_id,a.revision,a.title,a.extent_type,a.start_year,a.end_year,a.date_range,a.source_reference,a.source_uri,a.method,a.uncertainty_note,COALESCE(c.label_en,a.concept_id) AS concept_label,ST_AsGeoJSON(a.geom,15)::json AS geometry FROM cultural_period_extents.v_approved a LEFT JOIN ui.v_lkp_cultural_periods_context c ON c.concept_id=a.concept_id ORDER BY a.extent_id LIMIT 10001`);
+    if(rows.length>10000) return res.status(413).json({ok:false,error:"Extent population exceeds limit"});
+    res.set("Cache-Control","no-store");res.json({ok:true,extents:rows});
+  } catch(error) {console.error("Viewer cultural periods:",error);res.status(500).json({ok:false,error:"Unable to load cultural periods"});}
+});
+
+// Concept catalogue is independent of geometry visibility and chronological selection.
+router.get("/cultural-period-concepts", async (req,res) => {
+  const session=requireSession(req,res);
+  if (!session) return;
+  const policy=getViewerAccessPolicy(session);
+  if (!viewerChronologyAllowed(session) || !policy.can_view_precise_geometry || !policy.allowed_scopes.includes('all_caal')) return res.status(403).json({ok:false,error:"Central CAAL Viewer required"});
+  try {
+    const filter=buildViewerWhereSql({req:{query:{scopes:req.query.scopes,recordTypes:"monument"}},session,tableAlias:"v"});
+    const counts=await pool.query(`SELECT cp.id AS concept_id, count(DISTINCT m.id)::integer AS monument_count
+      FROM ${VIEWER_BASE_MV} v JOIN ui.mv_monuments_caal m ON v.source_row_id=m.id::text
+      CROSS JOIN LATERAL unnest(m.cultural_periods_arr) AS cp(id)
+      ${filter.whereSql} AND v.record_type='monument' AND v.source_schema='public' AND v.source_table='CAAL_Monuments'
+      GROUP BY cp.id`,filter.values);
+    const concepts=await pool.query(`SELECT concept_id, parent_id, label_en, date_from AS start_year,date_to AS end_year,date_range,is_selectable,
+       to_jsonb(c)->>'scope_note_en' AS scope_note,
+       jsonb_build_object('en',label_en,'ru',label_ru,'zh',label_zh,'kk',label_kk,'ky',label_ky,'tg',label_tg,'tk',label_tk,'uz',label_uz) AS labels
+       FROM ui.v_lkp_cultural_periods_context c ORDER BY sort_order NULLS LAST,concept_id`);
+    const map=new Map(counts.rows.map(r=>[r.concept_id,r.monument_count]));
+    res.set("Cache-Control","no-store");res.json({ok:true,concepts:concepts.rows.map(c=>({...c,monument_count:map.get(c.concept_id)||0}))});
+  } catch(error) {console.error("Viewer cultural period concepts:",error);res.status(500).json({ok:false,error:"Unable to load cultural period concepts"});}
+});
+
+router.get("/chronology", async (req,res) => {
+  const session=requireSession(req,res);
+  if (!session) return;
+  if (!viewerChronologyAllowed(session)) return res.status(403).json({ok:false,error:"Central CAAL Viewer required"});
+  try {
+    const query={...req.query,recordTypes:"monument"};
+    delete query.chronoFrom; delete query.chronoTo;
+    const filter=buildViewerWhereSql({req:{query},session,tableAlias:"v"});
+    const {rows}=await pool.query(`SELECT DISTINCT m.id, v.caal_id, v.display_label, v.dataset_label, v.source_schema, v.source_table, v.source_row_id, ${sourceScopeCaseSql("$1", "v")} AS source_scope, ${storageScopeCaseSql("v")} AS storage_scope, ${isEditableSql("$1", "v", session)} AS is_editable, ST_X(m.geom) AS lng, ST_Y(m.geom) AS lat, m."Start Date" AS start_year, m."End Date" AS end_year, m."Descriptive Date" AS descriptive_date, m.cultural_periods_arr AS period_ids
+      FROM ${VIEWER_BASE_MV} v JOIN ui.mv_monuments_caal m ON v.source_row_id=m.id::text
+      ${filter.whereSql} AND v.record_type='monument' AND v.source_schema='public' AND v.source_table='CAAL_Monuments'
+      LIMIT 100001`,filter.values);
+    if(rows.length>100000) return res.status(413).json({ok:false,error:"Chronology population exceeds limit"});
+    const concepts=await pool.query(`SELECT concept_id AS id,date_from AS start_year,date_to AS end_year FROM ui.v_lkp_cultural_periods_context`);
+    res.set("Cache-Control","no-store");
+    res.json({ok:true,records:rows,concepts:concepts.rows});
+  } catch(error) { console.error("Viewer chronology:",error); res.status(500).json({ok:false,error:"Unable to load chronology"}); }
+});
 
 router.get("/records", async (req, res) => {
   const session = requireSession(req, res);

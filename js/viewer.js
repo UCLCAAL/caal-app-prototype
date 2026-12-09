@@ -280,6 +280,7 @@ let viewerMapReloadQueued = false;
 let viewerMapReloadTimer = null;
 
 function queueViewerMapReloadAfterZoom() {
+  if(window.ViewerChronology?.isActive()) return;
   if (!viewerMap || !viewerMapLoaded) {
     return;
   }
@@ -3754,6 +3755,8 @@ function buildViewerQueryParams({
     params.set("offset", String(viewerPageOffset));
   }
 
+  window.ViewerCulturalPeriods?.addParams(params);
+  window.ViewerChronology?.addParams(params);
   return params;
 }
 
@@ -4155,6 +4158,7 @@ function updateViewerFilterApplicability() {
 }
 
 function resetViewerLayerSelectionsToDefault() {
+  window.ViewerCulturalPeriods?.resetLayers();
   VIEWER_RECORD_TYPES.forEach((type) => {
     const filterInput = VIEWER_LAYER_INPUTS[type];
     const mapInput = VIEWER_MAP_LAYER_INPUTS[type];
@@ -5044,6 +5048,8 @@ function renderViewerActiveFilterChips() {
       );
     });
 
+  chips.push(...(window.ViewerCulturalPeriods?.chips()||[]));
+
   if (viewerFilterRiskMin?.value) {
     const selectedOption = viewerFilterRiskMin.selectedOptions?.[0];
 
@@ -5138,6 +5144,8 @@ async function removeViewerActiveFilterChip(chip) {
   if (chip.kind === "caal_id" && viewerFilterCaalId) {
     viewerFilterCaalId.value = "";
   }
+
+  if (chip.kind === "cultural_period") window.ViewerCulturalPeriods?.removeFilter(chip.value);
 
   if (chip.kind === "monument_type") {
     clearSelectedOptionByValue(viewerFilterMonumentType, chip.value);
@@ -5286,6 +5294,8 @@ function renderViewerMapPopupHtml(feature) {
           `
           : ""
       }
+      ${feature?.properties?.chronology_descriptive_date ? `<div class="map-popup-meta">${escapeHtml(feature.properties.chronology_descriptive_date)}</div>` : ""}
+      ${feature?.properties?.chronology_date_label ? `<div class="map-popup-meta">${escapeHtml(feature.properties.chronology_date_label)}</div>` : ""}
       <div class="viewer-popup-related-line" data-popup-related></div>
     </div>
   `;
@@ -5476,6 +5486,8 @@ async function loadViewerRecords() {
       "Failed to load viewer records"
     );
   }
+
+  if(params.toString()!==buildViewerQueryParams({includePaging:true,includeMapBbox:false}).toString()) return viewerListRecords;
 
   /*
     The query has changed successfully, so stale map-fit data from the
@@ -9006,6 +9018,7 @@ function initViewerMap() {
 
       if (viewerSelectedRecord?.geometry) {
         drawViewerSelectedHighlight(viewerSelectedRecord);
+        applyInitialRecordZoom();
       }
 
       updateMapStatusLine();
@@ -9096,6 +9109,7 @@ function initViewerMap() {
 
 
 async function loadViewerMap() {
+  if(window.ViewerChronology?.isActive()){window.ViewerChronology.draw();return;}
   if (!viewerMap || !viewerMapLoaded) return;
 
   const geometryLayers =
@@ -9194,6 +9208,7 @@ async function loadViewerMap() {
       throw new Error(data.detail || data.error || "Failed to load viewer map");
     }
 
+    if(window.ViewerChronology?.isActive()) return;
     viewerMapLayers = data.layers || {};
 
     drawViewerMapLayers(viewerMapLayers);
@@ -9381,7 +9396,7 @@ async function loadViewerOverviewData() {
     ]);
 
     if (
-      !viewerOverviewRequestIsCurrent(request)
+      !viewerOverviewRequestIsCurrent(request) || window.ViewerChronology?.isActive()
     ) {
       return;
     }
@@ -9850,6 +9865,8 @@ function updateViewerMapModeVisibility() {
     }
   );
 
+  window.ViewerChronology?.hideNormal();
+  window.ViewerCulturalPeriods?.draw();
   renderViewerLegend();
 }
 
@@ -11814,6 +11831,7 @@ async function clearViewerSpatialPolygonFilter({
 
 function updateMapStatusLine() {
   if (!mapStatusLine) return;
+  if(window.ViewerChronology?.isActive()){mapStatusLine.textContent="";return;}
 
   const mode = getViewerMapMode();
 
@@ -16283,6 +16301,8 @@ function getCurrentViewerMapLegendItems() {
 
 function renderViewerLegend() {
   if (!viewerLegendEl) return;
+  
+  viewerLegendEl.hidden=false;
 
   const rows = [];
 
@@ -16574,6 +16594,8 @@ function renderViewerLegend() {
     );
   }
 
+  if(window.ViewerChronology?.isActive()) { rows.length=0; rows.push('<div class="legend-row"><span class="legend-symbol viewer-chrono-legend-point"></span><span>Monuments</span></div>'); }
+  rows.push(...(window.ViewerCulturalPeriods?.legend()||[]));
   viewerLegendEl.hidden =
     rows.length === 0;
 
@@ -16677,6 +16699,8 @@ function renderViewerLegend() {
 // FILTER / RELOAD
 // --------------------------------------------------------
 async function reloadViewer({ includeMap = true } = {}) {
+  window.ViewerCulturalPeriods?.refreshCatalogue();
+  window.ViewerChronology?.filtersChanged();
   setViewerLoading(true, t("loading_records", "Loading records..."));
 
   try {
@@ -16709,6 +16733,7 @@ function scheduleViewerReload() {
 }
 
 async function clearViewerFilters() {
+  window.ViewerCulturalPeriods?.clearFilter(false);
   if (viewerSearch) viewerSearch.value = "";
   if (viewerFilterCaalId) viewerFilterCaalId.value = "";
 
@@ -17374,6 +17399,13 @@ function applyViewerInitialUrlState() {
   };
 }
 
+let viewerInitialRecordZoomPending = false;
+function applyInitialRecordZoom() {
+  if (!viewerInitialRecordZoomPending || !viewerMapLoaded || !viewerSelectedRecord?.geometry) return;
+  viewerInitialRecordZoomPending = false;
+  zoomViewerRecordOnMap(viewerSelectedRecord);
+}
+
 async function initViewerPage() {
   const session =
     typeof window.requireSession === "function"
@@ -17437,6 +17469,8 @@ async function initViewerPage() {
     wireViewerEvents();
     wireViewerClickToggleMultiSelects();
     initViewerMap();
+    window.ViewerChronology?.init(session);
+    window.ViewerCulturalPeriods?.init(session);
 
     const initialCaalId =
       initialUrlState.caalId ||
@@ -17457,6 +17491,7 @@ async function initViewerPage() {
     if (initialCaalId) {
       viewerSelectedRecord = await fetchViewerRecordByCaalId(initialCaalId);
       renderViewerRecordDetails(viewerSelectedRecord);
+      if(viewerSelectedRecord) { window.viewerDetailPanel?.open(); viewerInitialRecordZoomPending = true; }
 
       /*
         The map may not have completed loading yet. The selected geometry will
@@ -17464,6 +17499,7 @@ async function initViewerPage() {
       */
       if (viewerMapLoaded) {
         drawViewerSelectedHighlight(viewerSelectedRecord);
+        applyInitialRecordZoom();
       }
     }
 

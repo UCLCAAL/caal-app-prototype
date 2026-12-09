@@ -12,6 +12,7 @@
 
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="viewer-detail-panel.css">
+<link rel="stylesheet" href="viewer-chronology.css?v=111a5c">
 <link rel="stylesheet" href="other-workspaces.css?v=1">
 </head>
 
@@ -51,7 +52,7 @@
         Viewer
       </a>
     <details class="extent-workspaces" id="otherWorkspaces" hidden><summary class="nav-link" aria-label="Other Workspaces">Other Workspaces <span aria-hidden="true">▾</span></summary><div class="extent-workspaces-menu"><a href="cultural-period-extents.html">Cultural Period Extents</a><span aria-hidden="true">|</span><span aria-disabled="true">RS Lines</span><span aria-hidden="true">|</span><span aria-disabled="true">RS Polygons</span><span aria-hidden="true">|</span><span aria-disabled="true">RS Groups</span></div></details>
-</nav>
+    </nav>
 
     <div class="header-tools">
       <div class="signed-in-user-pill" id="signedInUserPill" hidden>
@@ -286,6 +287,11 @@
                 <span class="viewer-layer-icon-slot" data-viewer-layer-icon="archive"></span>
                 <span data-i18n="viewer_layer_archive">Archive</span>
               </label>
+              <div id="viewerCulturalPeriodsGroup" hidden>
+                <div class="viewer-layer-separator" aria-hidden="true"></div>
+                <label class="browse-checkbox viewer-layer-check"><input type="checkbox" id="viewerLayerCulturalPeriods" checked><span class="viewer-layer-icon-slot"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m3 5 6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16M15 5v16"/></svg></span><span>Cultural Periods</span></label>
+                <small id="viewerCulturalPeriodsStatus" role="status"></small>
+              </div>
             </div>
           </div>
         </div>
@@ -723,6 +729,7 @@
               <p data-i18n="results_will_appear">Results will appear here.</p>
             </div>
           </div>
+          <div id="viewerCPResults" class="results-list" hidden></div>
         </div>
       </div>
     </aside>
@@ -733,7 +740,7 @@
     <section class="workspace-pane map-pane">
       <div class="pane-header pane-header-inline">
         <div>
-          <h2 data-i18n="map">Map</h2>
+          <h2 data-i18n="map">Map</h2><button type="button" id="viewerTimelineToggle" hidden title="Open chronology" aria-pressed="false">Timeline</button>
           <p data-i18n="viewer_map_prompt">Click a resource on the map</p>
         </div>
       </div>
@@ -1122,6 +1129,11 @@
                 Cartography
               </span>
             </label>
+            <label id="viewerMapCulturalPeriodsGroup" class="map-options-check viewer-map-layer-check" hidden>
+              <input type="checkbox" id="viewerMapLayerCulturalPeriods" />
+              <span class="viewer-layer-icon-slot"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m3 5 6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16M15 5v16"/></svg></span>
+              <span>Cultural Periods</span>
+            </label>
           </div>
 
           <!-- ==============================
@@ -1305,6 +1317,7 @@
         </div>
       </div>
 
+      <section class="extent-timeline" hidden="" id="viewerTimeline"><div class="extent-timeline-head"><strong>Timeline</strong><span class="timeline-heading-spacer"></span><details class="extent-help timeline-help"><summary aria-label="Timeline guide">?</summary><div class="extent-help-text"><strong>Timeline guide</strong><p>Timeline range sets the slider and histogram limits. Map interval filters monuments by date overlap. Recorded dates take precedence over cultural-period dates. Histogram counts reflect the other Viewer filters, not the selected map interval. Each monument counts once per bin. Counts represent attributed chronology, not confirmed occupation.</p><p id="timelineCoverage"></p></div></details><button aria-label="Close timeline" class="action-btn" id="timelineClose" type="button">×</button></div><div class="extent-timeline-head timeline-domain-row"><label class="timeline-control-label" for="timelineRange">Timeline range</label><select aria-label="Timeline range: overall slider and histogram limits" id="timelineRange" title="Sets overall slider and histogram limits, not the selected map interval"><option value="-3000">3,000 BCE onwards</option><option selected="" value="-5000">5,000 BCE onwards</option><option value="-10000">10,000 BCE onwards</option><option value="-50000">50,000 BCE onwards</option><option value="-100000">100,000 BCE onwards</option><option value="full">Full chronology</option><option value="custom">Custom timeline limits</option></select><span class="timeline-heading-spacer"></span></div><div class="extent-timeline-head" hidden="" id="timelineCustom"><label>From <input id="timelineFrom" step="1" type="number" value="-5000"/></label><label>To <input id="timelineTo" step="1" type="number" value="2026"/></label><button class="action-btn" id="timelineApply" type="button">Apply limits</button><small>Negative = BCE; positive = CE.</small><span id="timelineLimitsError" role="alert"></span></div><div class="timeline-map-group"><div class="extent-timeline-head timeline-map-heading"><span class="timeline-control-label">Map interval</span><button aria-controls="timelineDateEditor" aria-expanded="false" class="timeline-date-edit" id="timelineDate" title="Enter exact map interval dates" type="button"></button><span class="timeline-heading-spacer"></span><span aria-live="polite" id="timelineSelectionCount"></span></div><div class="extent-timeline-head timeline-date-editor" hidden="" id="timelineDateEditor"><label>From <input id="timelineExactFrom" required="" step="1" type="number"/></label><label>To <input id="timelineExactTo" required="" step="1" type="number"/></label><button class="action-btn" id="timelineExactApply" type="button">Apply</button><button class="action-btn" id="timelineExactCancel" type="button">Cancel</button><small>Negative years = BCE; positive = CE.</small><span id="timelineExactError" role="alert"></span></div><div class="extent-timeline-head"><div class="timeline-dual-range" id="timelineDualRange"><div class="timeline-range-track"></div><input aria-label="Selection start year" id="timelineYear" step="1" type="range"/><input aria-label="Selection end year" id="timelineEndYear" step="1" type="range"/></div></div><div class="extent-timeline-head timeline-playback-row"><button aria-label="Previous chronological step" class="action-btn" id="timelineBack" type="button">‹</button><button aria-label="Play timeline" class="action-btn" id="timelinePlay" title="Play timeline" type="button"><svg aria-hidden="true" fill="currentColor" height="15" viewbox="0 0 24 24" width="15"><path d="M7 4v16l13-8z"></path></svg></button><button aria-label="Next chronological step" class="action-btn" id="timelineNext" type="button">›</button><details class="extent-inline-settings" id="timelineSettings"><summary aria-label="Playback settings" title="Playback settings">⚙</summary><div><label>Playback step <select id="timelineStep"><option value="0">Automatic</option><option value="25">25 years</option><option value="50">50 years</option><option value="100">100 years</option><option value="250">250 years</option><option value="500">500 years</option></select></label><label>Playback speed <select id="timelineSpeed"><option value="1200">Slow</option><option selected="" value="600">Normal</option><option value="300">Fast</option></select></label></div></details><span class="timeline-heading-spacer"></span><label class="timeline-control-label" for="timelineWindow">Window duration</label><select aria-label="Map window duration" class="form-control" id="timelineWindow" title="Map window duration"><option value="custom">Custom</option><option value="0">Single year</option><option value="25">25 years</option><option value="50">50 years</option><option value="100">100 years</option><option value="200">200 years</option><option value="500">500 years</option><option value="1000">1,000 years</option></select></div></div><div class="extent-histogram-heading"><div class="extent-histogram-title">Number of monuments</div><button aria-expanded="false" aria-label="Filter monument types" class="timeline-refresh-icon" id="timelineTypes" title="Filter monument types" type="button"><svg fill="none" height="16" stroke="currentColor" stroke-width="1.6" viewbox="0 0 24 24" width="16"><path d="M12 7v5M4 16v-4h16v4M12 12v4"></path><rect height="5" rx="1" width="6" x="9" y="2"></rect><rect height="5" rx="1" width="6" x="1" y="16"></rect><rect height="5" rx="1" width="6" x="9" y="16"></rect><rect height="5" rx="1" width="6" x="17" y="16"></rect></svg></button><button aria-expanded="false" aria-label="Filter cultural periods" class="timeline-refresh-icon" id="timelinePeriods" title="Filter cultural periods" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 2v6M17 2v6M3 10h18M7 15h10M7 18h6"/></svg></button><button type="button" id="timelineFitResults" class="timeline-refresh-icon" title="Zoom map to matching monuments" aria-label="Zoom map to matching monuments" disabled><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/></svg></button><span class="timeline-heading-spacer"></span><label class="timeline-control-label" for="timelineBinSize">Bins</label><select id="timelineBinSize"><option value="0">Auto</option><option value="25">25 years</option><option value="50">50 years</option><option value="100">100 years</option><option value="250">250 years</option><option value="500">500 years</option></select><button aria-label="Zoom histogram to selected interval" class="timeline-refresh-icon" id="timelineZoom" title="Zoom histogram to selected interval" type="button"><svg aria-hidden="true" fill="none" height="15" stroke="currentColor" stroke-linecap="round" stroke-width="1.8" viewbox="0 0 24 24" width="15"><circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m16 16 5 5M7 10.5h7M10.5 7v7"></path></svg></button><button aria-label="Restore full histogram range" class="timeline-refresh-icon" disabled="" id="timelineResetZoom" title="Restore full histogram range" type="button"><svg aria-hidden="true" fill="none" height="15" stroke="currentColor" stroke-linecap="round" stroke-width="1.8" viewbox="0 0 24 24" width="15"><circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m16 16 5 5M7 10.5h7"></path></svg></button><button aria-label="Refresh monument data" class="timeline-refresh-icon" id="timelineReload" title="Refresh monument data" type="button"><svg aria-hidden="true" fill="none" height="15" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" viewbox="0 0 24 24" width="15"><path d="M20 7v5h-5M4 17v-5h5"></path><path d="M6.1 7a7 7 0 0 1 11.8-1L20 12M4 12l2.1 6a7 7 0 0 0 11.8-1"></path></svg></button></div><div hidden="" id="timelineTypeMenu"><div class="extent-timeline-head"><strong>Monument types</strong><span class="timeline-heading-spacer"></span><button id="timelineClearTypes" type="button">Clear filters</button><button aria-label="Close monument types" id="timelineCloseTypes" type="button">×</button></div><div id="timelineTreeHost"></div></div><div id="timelinePeriodMenu" hidden><div class="extent-timeline-head"><strong>Cultural periods</strong><span class="timeline-heading-spacer"></span><button type="button" id="timelineClearPeriods">Clear filters</button><button type="button" id="timelineClosePeriods" aria-label="Close cultural periods">×</button></div><div id="timelinePeriodTree" class="advanced-filter-tree-picker"></div></div><div id="timelineStatus" role="status"></div><div class="extent-histogram" id="timelineHistogram"></div></section>
       <div class="map-underbar">
         <div class="map-status-line" id="mapStatusLine" data-i18n="map_loading">
           Map loading...
@@ -1355,7 +1368,10 @@
 
   <script src="js/shared.js"></script>
   <script src="js/viewerDetailPanel.js"></script>
-  <script src="js/viewer.js"></script>
+  <script src="js/caalChronology.js"></script>
+  <script src="js/viewerCulturalPeriods.js?v=111a5c"></script>
+  <script src="js/viewerChronology.js?v=111a5c"></script>
+  <script src="js/viewer.js?v=111a5c"></script>
 <script src="js/otherWorkspaces.js?v=1" defer></script>
 </body>
 </html>
