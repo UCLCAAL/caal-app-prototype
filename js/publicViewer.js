@@ -206,7 +206,44 @@
     recordPopup.on('close',()=>{drag=null;handle.classList.remove('is-dragging');});
   }
 
+  async function exitViewerMapFullscreen() {
+    const pane = document.querySelector('.map-pane-body');
+    if (!pane) return;
+    const fullscreen = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fullscreen && (fullscreen === pane || pane.contains(fullscreen))) {
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      if (!exit) return;
+      try {
+        await exit.call(document);
+        // Older WebKit returns void; allow its fullscreen change to finish.
+        if (document.fullscreenElement || document.webkitFullscreenElement) {
+          await new Promise(resolve => {
+            const done = () => {
+              clearTimeout(timer);
+              document.removeEventListener('fullscreenchange', done);
+              document.removeEventListener('webkitfullscreenchange', done);
+              resolve();
+            };
+            const timer = setTimeout(done, 1000);
+            document.addEventListener('fullscreenchange', done);
+            document.addEventListener('webkitfullscreenchange', done);
+          });
+        }
+      } catch (error) {
+        console.warn('Unable to exit map fullscreen:', error);
+      }
+    } else if (!fullscreen) {
+      // MapLibre's CSS fullscreen fallback on browsers without the native API.
+      const button = pane.querySelector('.maplibregl-ctrl-shrink');
+      if (!button) return;
+      button.click();
+    } else return;
+    // Allow the normal layout to settle before opening the details pane.
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  }
+
   async function openRecord(r,center=false){
+    await exitViewerMapFullscreen();
     cancelInitialFit();
     const seq=++state.detailSequence;
     if(state.mapLoading){mapPausedForDetails=true;state.mapController?.abort();++state.mapSequence;state.mapLoading=false;(I?I.bind(el('publicMapStatus'),"public_map_update_paused_while_the_record_loads",'Map update paused while the record loads.',{},"textContent"):el('publicMapStatus').textContent=t("public_map_update_paused_while_the_record_loads",'Map update paused while the record loads.'));}

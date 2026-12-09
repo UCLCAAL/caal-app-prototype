@@ -8030,10 +8030,47 @@ async function fetchViewerFullRecord(lightRecord) {
   return data.record || null;
 }
 
+async function exitViewerMapFullscreen() {
+  const pane = document.querySelector('.map-pane-body');
+  if (!pane) return;
+  const fullscreen = document.fullscreenElement || document.webkitFullscreenElement;
+  if (fullscreen && (fullscreen === pane || pane.contains(fullscreen))) {
+    const exit = document.exitFullscreen || document.webkitExitFullscreen;
+    if (!exit) return;
+    try {
+      await exit.call(document);
+      // Older WebKit returns void; allow its fullscreen change to finish.
+      if (document.fullscreenElement || document.webkitFullscreenElement) {
+        await new Promise(resolve => {
+          const done = () => {
+            clearTimeout(timer);
+            document.removeEventListener('fullscreenchange', done);
+            document.removeEventListener('webkitfullscreenchange', done);
+            resolve();
+          };
+          const timer = setTimeout(done, 1000);
+          document.addEventListener('fullscreenchange', done);
+          document.addEventListener('webkitfullscreenchange', done);
+        });
+      }
+    } catch (error) {
+      console.warn('Unable to exit map fullscreen:', error);
+    }
+  } else if (!fullscreen) {
+    // MapLibre's CSS fullscreen fallback on browsers without the native API.
+    const button = pane.querySelector('.maplibregl-ctrl-shrink');
+    if (!button) return;
+    button.click();
+  } else return;
+  // Allow the normal layout to settle before opening the details pane.
+  await new Promise(resolve => requestAnimationFrame(resolve));
+}
+
 async function openViewerRecord(lightRecord, { centreOnMap = false } = {}) {
   if (!lightRecord?.source) return;
 
   try {
+    await exitViewerMapFullscreen();
     setViewerLoading(true, t("loading_record", "Loading record..."));
 
     viewerSelectedRecord = await fetchViewerFullRecord(lightRecord);
@@ -16301,7 +16338,7 @@ function getCurrentViewerMapLegendItems() {
 
 function renderViewerLegend() {
   if (!viewerLegendEl) return;
-  
+
   viewerLegendEl.hidden=false;
 
   const rows = [];
