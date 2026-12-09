@@ -43,6 +43,24 @@ app.use(cors({
   credentials: true
 }));
 
+// Public, approved-only cultural period geometry for the vocabulary preview.
+// No session or private monument data is used by this endpoint.
+if (extentEnabled) app.get("/api/public-cultural-period-extents/:conceptId", async (req,res) => {
+  res.set("Access-Control-Allow-Origin", "https://vocab.uclcaal.org");
+  res.removeHeader("Access-Control-Allow-Credentials");
+  res.set("Cache-Control", "no-store");
+  const id = req.params.conceptId;
+  if (!/^CP-[1-3]-[0-9]{4,8}$/.test(id)) return res.status(400).json({error:"Invalid concept ID"});
+  try {
+    const {rows} = await pool.query(`SELECT extent_id, concept_id, title, extent_type,
+      start_year, end_year, source_reference, uncertainty_note,
+      ST_AsGeoJSON(ST_SimplifyPreserveTopology(geom, 0.001), 6)::json AS geometry
+      FROM cultural_period_extents.v_approved WHERE concept_id=$1
+      ORDER BY extent_id LIMIT 101`, [id]);
+    if (rows.length>100) return res.status(413).json({error:"Too many extents for preview"});
+    res.json({extents:rows});
+  } catch (error) { console.error("Public extent preview:",error.code||error.message); res.status(500).json({error:"Unable to load approved extents"}); }
+});
 app.use(compression());
 
 app.use((req,res,next)=>express.json({limit:extentEnabled && req.path.startsWith("/api/cultural-period-extents/") ? "10mb" : "100kb"})(req,res,next));
@@ -144,7 +162,7 @@ app.use((req, res, next) => {
   if (/^\/(backend|sql|node_modules)(\/|$)/i.test(req.path) || /\.env(?:$|[./])/i.test(req.path)) return res.sendStatus(404);
   next();
 });
-app.get(["/cultural-period-extents.html","/cultural-period-extents.html/"], (req,res,next)=>{if(!extentEnabled)return res.sendStatus(404);if(!req.session?.appSession?.user?.user_id)return res.redirect("/index.html");require("./culturalPeriodExtents").authorise(req,res,err=>err?res.sendStatus(err.status||500):next());});
+app.get(["/cultural-period-extents.html","/cultural-period-extents.html/"], (req,res,next)=>{if(!extentEnabled)return res.sendStatus(404);if(!req.session?.appSession?.user?.user_id){const q=new URLSearchParams({next:"extents"});const id=req.query.concept_id;if(typeof id==="string"&&/^CP-[1-3]-[0-9]{4,8}$/.test(id))q.set("concept_id",id);return res.redirect("/index.html?"+q.toString());}require("./culturalPeriodExtents").authorise(req,res,err=>err?res.sendStatus(err.status||500):next());});
 app.use(express.static(appRoot));
 
 app.get("/", (req, res) => {

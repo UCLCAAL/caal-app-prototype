@@ -42,8 +42,13 @@ form.addEventListener("submit", async (e) => {
     }
 
     // Only this fixed internal destination is accepted. Other logins retain the home page.
-    window.location.href = new URLSearchParams(window.location.search).get("next") === "viewer"
-      ? "viewer.html" : "home.html";
+    const params = new URLSearchParams(window.location.search);
+    const next = params.get("next"), id = params.get("concept_id");
+    if (next === "extents") {
+      const target = new URL("cultural-period-extents.html", window.location.href);
+      if (/^CP-[1-3]-[0-9]{4,8}$/.test(id || "")) target.searchParams.set("concept_id", id);
+      window.location.href = target.href;
+    } else window.location.href = next === "viewer" ? "viewer.html" : "home.html";
   } catch (err) {
     errorBox.textContent = t("server_error", "Server error");
     console.error(err);
