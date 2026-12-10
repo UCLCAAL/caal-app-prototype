@@ -70,6 +70,10 @@ router.get('/monument-chronology',wrap(async(req,res)=>{
     m."Start Date" AS start_year,m."End Date" AS end_year,
     m."Descriptive Date" AS descriptive_date,
     m.cultural_periods_arr AS period_ids,
+    ARRAY(SELECT DISTINCT t.id FROM ui.mv_resource_viewer_base v
+      CROSS JOIN LATERAL unnest(v.filter_monument_type_concept_ids) AS t(id)
+      WHERE v.record_type='monument' AND v.source_schema='public' AND v.source_table='CAAL_Monuments'
+        AND v.source_row_id=m.id::text AND t.id IS NOT NULL) AS type_ids,
     CASE WHEN m.geom IS NOT NULL AND NOT ST_IsEmpty(m.geom) THEN ST_X(m.geom) END AS lng,
     CASE WHEN m.geom IS NOT NULL AND NOT ST_IsEmpty(m.geom) THEN ST_Y(m.geom) END AS lat
     FROM ui.mv_monuments_caal m
