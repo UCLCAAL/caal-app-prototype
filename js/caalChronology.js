@@ -22,5 +22,25 @@ function packTracks(records,lo,hi){const tracks=[];for(const r of records.map(r=
 function descendantIds(concepts,root){const ids=new Set([root]);let changed=true;while(changed){changed=false;for(const c of concepts)if(ids.has(c.parent)&&!ids.has(c.id)){ids.add(c.id);changed=true;}}return ids;}
 function associated(r,ids,dates,mode='period'){const p=(r.period_ids||[]).some(id=>ids.has(id)),d=!!dates&&overlaps(r,...dates);return mode==='dates'?d:mode==='and'?p&&d:mode==='or'?p||d:p;}
 function clampSelection(a,b,lo,hi){return [Math.max(lo,Math.min(hi,Math.min(a,b))),Math.max(lo,Math.min(hi,Math.max(a,b)))];}
-const api={clampSelection,zoomDomain,descendantIds,associated,parse,ordinal,historical,year,interval,matches,histogram,rangeLabel,usable,resolve,overlaps,monumentHistogram,packTracks};if(typeof module!=='undefined')module.exports=api;else root.CAALChronology=api;
+// Resize the timeline without closing it or changing the active date/filter state.
+function installTimelineResize(panel,resizeMap){
+ if(!panel||panel.querySelector('.timeline-resize-grip'))return;
+ const grip=document.createElement('button');grip.type='button';grip.className='timeline-resize-grip';
+ grip.setAttribute('aria-label','Resize timeline. Drag or use Up and Down arrows; Home restores default size.');
+ grip.title='Drag to resize timeline; double-click to restore default size';
+ Object.assign(grip.style,{position:'sticky',top:'0',zIndex:'6',display:'flex',alignItems:'center',justifyContent:'center',width:'100%',height:'16px',padding:'0',margin:'0 0 4px',border:'0',borderRadius:'3px',background:'#fff',color:'#527368',cursor:'ns-resize',touchAction:'none',flexShrink:'0'});
+ const bar=document.createElement('span');bar.setAttribute('aria-hidden','true');Object.assign(bar.style,{width:'36px',height:'4px',borderRadius:'3px',background:'currentColor',opacity:'.65'});grip.append(bar);panel.prepend(grip);
+ let drag=null,frame=0;
+ const notify=()=>{if(frame)return;frame=requestAnimationFrame(()=>{frame=0;if(!panel.hidden)resizeMap();});};
+ const limits=()=>{const h=panel.parentElement.clientHeight||window.innerHeight;return [64,Math.max(64,Math.min(h*.65,window.innerHeight*.65))];};
+ const setHeight=h=>{const [min,max]=limits();panel.style.boxSizing='border-box';panel.style.minHeight='0';panel.style.maxHeight=Math.round(Math.max(min,Math.min(max,h)))+'px';panel.style.overflowY='auto';notify();};
+ const reset=()=>{for(const key of ['boxSizing','minHeight','maxHeight','overflowY'])panel.style[key]='';notify();};
+ grip.addEventListener('pointerdown',e=>{if(e.button!==0)return;e.preventDefault();grip.focus({preventScroll:true});drag={id:e.pointerId,y:e.clientY,height:panel.getBoundingClientRect().height};grip.setPointerCapture(e.pointerId);});
+ grip.addEventListener('pointermove',e=>{if(drag?.id===e.pointerId)setHeight(drag.height+drag.y-e.clientY);});
+ for(const name of ['pointerup','pointercancel','lostpointercapture'])grip.addEventListener(name,e=>{if(drag?.id===e.pointerId)drag=null;});
+ grip.addEventListener('dblclick',reset);
+ grip.addEventListener('keydown',e=>{if(!['ArrowUp','ArrowDown','Home','End'].includes(e.key))return;e.preventDefault();if(e.key==='Home')reset();else if(e.key==='End')setHeight(64);else setHeight(panel.getBoundingClientRect().height+(e.key==='ArrowUp'?32:-32));});
+ window.addEventListener('resize',()=>{if(panel.style.maxHeight&&!panel.hidden)setHeight(parseFloat(panel.style.maxHeight));});
+}
+const api={installTimelineResize,clampSelection,zoomDomain,descendantIds,associated,parse,ordinal,historical,year,interval,matches,histogram,rangeLabel,usable,resolve,overlaps,monumentHistogram,packTracks};if(typeof module!=='undefined')module.exports=api;else root.CAALChronology=api;
 })(typeof window!=='undefined'?window:globalThis);

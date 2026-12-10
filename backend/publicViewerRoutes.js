@@ -1,4 +1,4 @@
-const {publicViewerTiming}=require('./publicViewerTiming');
+const {publicViewerTiming,currentTrace}=require('./publicViewerTiming');
 const {buildPublicDetailLookups}=require('./publicDetailLookups');
 const publicTranslations=require('./publicViewerTranslations');
 const {spatialSql,CONDITIONAL_FIELDS}=require('./publicViewerFilters');
@@ -26,6 +26,48 @@ function catalogueFilter(query,type,after=null) {
 function createPublicRouter(db, env=process.env) {
   const router=express.Router();const clients=new Map();let policyCache=null;let policyTime=0;let policyPromise=null;let detailLookupCache=null;let detailLookupTime=0;let detailLookupPromise=null;
   const smallCaches=new Map();
+  // Only public count and bounds results: no private data or cached policy decisions.
+  // Key by validated SQL and bound values, not raw URL or language.
+  const resultCache=new Map(),inFlight=new Map();
+  const RESULT_TTL=15000,RESULT_LIMIT=256,SHARED_LIMIT=12;
+  function cachedResult(sql,values,stage){
+    const signal=currentTrace()?.signal;
+    const cancelled=()=>Object.assign(new Error('Public request cancelled'),{code:'PUBLIC_ABORTED'});
+    if(signal?.aborted)return Promise.reject(cancelled());
+    const key=JSON.stringify([stage,sql,values]);
+    if(key.length>12000)return db.query(sql,values,{stage});
+    const now=Date.now(),cached=resultCache.get(key);
+    if(cached&&cached.until>now)return Promise.resolve(cached.result);
+    resultCache.delete(key);
+    let entry=inFlight.get(key);
+    if(!entry){
+      if(inFlight.size>=SHARED_LIMIT)return db.query(sql,values,{stage});
+      const controller=new AbortController();
+      entry={controller,waiters:0,settled:false};
+      inFlight.set(key,entry);
+      entry.promise=Promise.resolve().then(()=>db.query(sql,values,{stage,signal:controller.signal})).then(result=>{
+        if(!controller.signal.aborted){
+          for(const [k,v] of resultCache)if(v.until<=Date.now())resultCache.delete(k);
+          if(resultCache.size>=RESULT_LIMIT)resultCache.delete(resultCache.keys().next().value);
+          resultCache.set(key,{result,until:Date.now()+RESULT_TTL});
+        }
+        return result;
+      }).finally(()=>{entry.settled=true;if(inFlight.get(key)===entry)inFlight.delete(key);});
+    }
+    entry.waiters++;
+    return new Promise((resolve,reject)=>{
+      let done=false;
+      const finish=(callback,value)=>{
+        if(done)return;done=true;signal?.removeEventListener('abort',onAbort);entry.waiters--;
+        if(!entry.waiters&&!entry.settled){if(inFlight.get(key)===entry)inFlight.delete(key);entry.controller.abort();}
+        callback(value);
+      };
+      const onAbort=()=>finish(reject,cancelled());
+      entry.promise.then(result=>finish(resolve,result),error=>finish(reject,error));
+      signal?.addEventListener('abort',onAbort,{once:true});
+      if(signal?.aborted)onAbort();
+    });
+  }
   async function cachedSmall(key,sql,stage){
     let entry=smallCaches.get(key);
     if(!entry||Date.now()-entry.time>300000){
@@ -121,7 +163,7 @@ function createPublicRouter(db, env=process.env) {
     const f=parseFilters(req.query);const types=[...new Set(f.values[0])];
     if(types.length!==1)throw Error('invalid_types');
     const type=types[0];const {values,where}=catalogueFilter(req.query,type);
-    const row=(await db.query(`SELECT count(*)::integer AS count FROM viewer_public.v_resource_count_catalogue c WHERE ${where}`,values,{stage:'catalogue_count'})).rows[0];
+    const row=(await cachedResult(`SELECT count(*)::integer AS count FROM viewer_public.v_resource_count_catalogue c WHERE ${where}`,values,'catalogue_count')).rows[0];
     res.json({ok:true,record_type:type,count:Number(row?.count||0)});
   }));
   router.get('/bounds',wrap(async(req,res)=>{
@@ -135,11 +177,11 @@ function createPublicRouter(db, env=process.env) {
       const envelope=`ST_MakeEnvelope($${n+1},$${n+2},$${n+3},$${n+4},4326)`;
       where+=` AND footprint_4326 && ${envelope} AND ST_Intersects(footprint_4326,${envelope})`;
     }
-    const row=(await db.query(`WITH extent AS (
+    const row=(await cachedResult(`WITH extent AS (
       SELECT count(*)::integer AS mapped_records,ST_Extent(footprint_4326) AS box
       FROM viewer_public.v_resource_map_anchors WHERE ${where}
     ) SELECT mapped_records,ST_XMin(box) AS west,ST_YMin(box) AS south,
-      ST_XMax(box) AS east,ST_YMax(box) AS north FROM extent`,values,{stage:'results_bounds'})).rows[0];
+      ST_XMax(box) AS east,ST_YMax(box) AS north FROM extent`,values,'results_bounds')).rows[0];
     const count=Number(row?.mapped_records||0);
     if(!count)return res.json({ok:true,mapped_records:0,bbox:null});
     const bbox=[row.west,row.south,row.east,row.north].map(Number);

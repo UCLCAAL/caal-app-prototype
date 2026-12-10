@@ -19,7 +19,7 @@
     cartography:'#1C1A0B',
     dataset:'#0E1B1F'};
   const el=id=>document.getElementById(id);const state={policy:null,map:null,offset:0,more:false,selected:null,listController:null,mapController:null,detailSequence:0,detailController:null,mapSequence:0,mapLoading:false,hoverSequence:0,cursor:null,nextCursor:null,cursorHistory:[],areaPolygon:null,mapFeatures:[],filtersUI:null,groupsUI:null,tools:null};
-  let detailsUI=null,relatedMap=null,mapPausedForDetails=false;
+  let detailsUI=null,relatedMap=null,mapPausedForDetails=false,mapDeferred=false,listDeferred=false;
   // Wait only for the first map request to START, never for map SQL to finish.
   // If the map style fails or loads slowly, counts can proceed after 1.5 s.
   let releaseInitialMapStart=null,initialMapTimer;
@@ -28,8 +28,22 @@
   const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
   const rs=type=>['rs3_poly','rs3_line','rs3_group'].includes(type);
   const label=r=>rs(r.record_type)?r.caal_id:(r.display_label||r.caal_id);
-  async function get(path,signal){if(I&&!new URLSearchParams(path.split('?')[1]||'').has('lang'))path+=(path.includes('?')?'&':'?')+'lang='+encodeURIComponent(I.language());const response=await fetch(api+path,{credentials:'omit',signal});
+  async function getOnce(path,signal){if(I&&!new URLSearchParams(path.split('?')[1]||'').has('lang'))path+=(path.includes('?')?'&':'?')+'lang='+encodeURIComponent(I.language());const response=await fetch(api+path,{credentials:'omit',signal});
     if(!response.ok){let body={};try{body=await response.json();}catch(_){}const error=Error(body.error||'request_failed');error.status=response.status;error.path=path.split('?')[0];throw error;}return response.json();}
+  async function get(path,signal){
+    try{return await getOnce(path,signal);}catch(error){
+      // One bounded retry for transient contention only; never retry invalid filters,
+      // rate limits, cancelled requests or SQL statement timeouts.
+      if(error.status!==503||error.message!=='public_viewer_temporarily_unavailable'||!/^\/(counts|bounds)\?/.test(path)||signal?.aborted||document.hidden)throw error;
+      await new Promise((resolve,reject)=>{
+        const abort=()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);reject(new DOMException('Aborted','AbortError'));};
+        const timer=setTimeout(()=>{signal?.removeEventListener('abort',abort);resolve();},600+Math.random()*600);
+        signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
+      });
+      if(document.hidden)throw error;
+      return getOnce(path,signal);
+    }
+  }
   function filters(){const q=new URLSearchParams();const selected=[...el('publicTypes').querySelectorAll('input:checked')].filter(n=>n.dataset.publicPolicyDisabled!=='true').map(n=>n.value);
     q.set('types',(state.filtersUI?.applicableTypes(selected)||selected).join(','));
     if(el('publicQuery').value.trim())q.set('q',el('publicQuery').value.trim());state.filtersUI?.appendParams(q);if(state.areaPolygon)q.set('spatialPolygon',JSON.stringify(state.areaPolygon));return q;}
@@ -39,7 +53,7 @@
   let resultsLocateController=null,resultsLocateSequence=0;
   let initialFitPending=false,initialFitController=null;
   function tryInitialFit(){
-    if(!initialFitPending||!state.map?.getSource('public-data')||!anyTypes())return;
+    if(document.hidden||!initialFitPending||!state.map?.getSource('public-data')||!anyTypes())return;
     // On mobile the map can start hidden behind the Results tab.
     const map=el('publicMap');
     if(!map.clientWidth||!map.clientHeight)return;
@@ -89,8 +103,8 @@
       if(sequence===resultsLocateSequence){resultsLocateController=null;button.removeAttribute('aria-busy');syncResultsLocate();}
     }
   }
-  async function loadList(){return state.groupsUI?.reload();}
-  async function loadMap(){syncResultsLocate();if(!state.map?.getSource('public-data'))return;state.mapController?.abort();state.mapController=new AbortController();const controller=state.mapController,sequence=++state.mapSequence;state.mapLoading=false;
+  async function loadList(){if(document.hidden){listDeferred=true;return;}listDeferred=false;return state.groupsUI?.reload();}
+  async function loadMap(){syncResultsLocate();if(document.hidden){mapDeferred=true;return;}if(!state.map?.getSource('public-data'))return;mapDeferred=false;state.mapController?.abort();state.mapController=new AbortController();const controller=state.mapController,sequence=++state.mapSequence;state.mapLoading=false;
     if(!anyTypes()){state.mapFeatures=[];state.map.getSource('public-data')?.setData({type:'FeatureCollection',features:[]});if(!el('publicFilterApplicabilityNote').hidden){el('publicMapStatus').textContent=el('publicFilterApplicabilityNote').textContent;return;}(I?I.bind(el('publicMapStatus'),"public_select_at_least_one_layer",'Select at least one layer.',{},"textContent"):el('publicMapStatus').textContent=t("public_select_at_least_one_layer",'Select at least one layer.'));return;}
     const params=filters();const visible=state.tools?.visibleTypes();if(visible){const types=params.get('types').split(',').filter(t=>visible.includes(t));if(!types.length){state.mapFeatures=[];state.map.getSource('public-data').setData({type:'FeatureCollection',features:[]});(I?I.bind(el('publicMapStatus'),"public_no_visible_map_layers",'No visible map layers.',{},"textContent"):el('publicMapStatus').textContent=t("public_no_visible_map_layers",'No visible map layers.'));return;}params.set('types',types.join(','));}params.set('bbox',bounds().join(','));params.set('zoom',state.map.getZoom().toFixed(4));state.mapLoading=true;(I?I.bind(el('publicMapStatus'),"public_loading_map",'Loading map...',{},"textContent"):el('publicMapStatus').textContent=t("public_loading_map",'Loading map...'));
     try{const data=await get('/map?'+params,controller.signal);if(sequence!==state.mapSequence)return;state.mapFeatures=data.features;state.map.getSource('public-data').setData({type:'FeatureCollection',features:state.tools?state.tools.labelFeatures(data.features):data.features});
@@ -286,6 +300,7 @@
   }
 
   function initMap(){
+    if(state.map)return;
     if(!window.maplibregl)throw new Error('MapLibre did not load. Check the map script request in the browser Network tab.');
     if(!Number.isFinite(maximumZoom())||maximumZoom()<0||maximumZoom()>22)throw new Error('Invalid public map zoom policy.');
     state.map=new maplibregl.Map({container:'publicMap',style:basemapStyle(),center:[66.9,42.5],zoom:4,maxZoom:maximumZoom(),maxPitch:0,renderWorldCopies:false,trackResize:false});
@@ -294,7 +309,7 @@
     state.tools=window.createPublicViewerTools({map:state.map,names,colors,onArea:g=>{state.areaPolygon=g;reload();},getFeatures:()=>state.mapFeatures,getSelected:()=>state.selected,onMapChange:()=>loadMap(),onBasemap:()=>{cancelResultsLocate();clearHover();state.mapController?.abort();popup?.remove();selectionPopup?.remove();state.map.setStyle(basemapStyle());syncResultsLocate();}});
     window.publicViewerMobile?.mapReady(state.map);
     state.map.on('error',event=>mapError(event.error));
-    state.map.on('style.load',()=>{el('publicMapError').hidden=true;state.map.addSource('public-data',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
+    state.map.on('style.load',()=>{el('publicMapError').hidden=true;if(state.map.getSource('public-data'))return;state.map.addSource('public-data',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
       const color=['match',['get','record_type'],...Object.entries(colors).flat(), '#487061'];
       state.map.addLayer({id:'public-fill',type:'fill',source:'public-data',filter:['==',['geometry-type'],'Polygon'],paint:{'fill-color':color,'fill-opacity':.08}});
       state.map.addLayer({id:'public-line-casing',type:'line',source:'public-data',filter:['in',['geometry-type'],['literal',['Polygon','LineString']]],paint:{'line-color':'#fff1d6','line-width':['match',['get','record_type'],'rs3_line',2.1,'rs3_group',1.8,1.4],'line-opacity':.85}});
@@ -415,6 +430,13 @@
     if(viewer.hidden||(window.publicViewerMobile?.active()&&viewer.dataset.mobileView!=='map'))return;
     state.map?.resize();tryInitialFit();
   };
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden){clearHover();return;}
+    if(mapDeferred)void loadMap();
+    if(listDeferred)void loadList();
+    tryInitialFit();
+  });
+  window.addEventListener('pageshow',event=>{if(event.persisted)resizeVisibleMap();});
   window.addEventListener('viewer:layoutchange',resizeVisibleMap);
   window.addEventListener('resize',resizeVisibleMap);
   void init();

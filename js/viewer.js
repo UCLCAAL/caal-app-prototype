@@ -4086,6 +4086,10 @@ async function clearViewerAdminBoundaryFilter() {
   setViewerSelectedBoundary(null);
   renderViewerActiveFilterChips?.();
 
+  if (window.ViewerChronology?.isActive()) {
+    await reloadViewer({ includeMap: false });
+    return;
+  }
   await loadViewerRecords();
   await loadViewerMap();
 }
@@ -5461,72 +5465,107 @@ function viewerPopupMonumentTypeLine(props = {}) {
 // --------------------------------------------------------
 // LIST / RESULTS
 // --------------------------------------------------------
+let viewerRecordsRequest = null;
+const viewerGroupRequests = new Map();
+let viewerChronologyResultsKey = null;
+
+// The central chronology snapshot already applies the authorised base filters.
+// Its temporal matches are the complete monument result population, not just
+// the points currently inside the viewport. Never reuse stale card pages.
+function syncViewerChronologyResults() {
+  const state = window.ViewerChronology?.resultState();
+  if (!state || state.key === viewerChronologyResultsKey) return;
+  viewerChronologyResultsKey = state.key;
+  cancelViewerRecordRequests();
+  viewerGroupRequests.clear();
+  viewerLoadingTypes.clear();
+  viewerListRecords = [];
+  viewerRecordsByType = {};
+  viewerOffsetsByType = {};
+  viewerTotalCount = state.count ?? 0;
+  viewerRecordTypeCounts = state.count == null ? {} : {monument: state.count};
+  renderViewerResults();
+  updateShowResultsOnMapButton();
+  updateViewerResultsExportButtonState();
+}
+
+function cancelViewerRecordRequests() {
+  viewerRecordsRequest?.abort();
+  for (const controller of viewerGroupRequests.values()) controller.abort();
+}
+
 async function loadViewerRecords() {
   ensureViewerResultsRefreshButton();
+  if (window.ViewerChronology?.isActive()) {
+    await window.ViewerChronology.filtersChanged();
+    syncViewerChronologyResults();
+    return window.ViewerChronology.isReady() ? viewerListRecords : null;
+  }
+  viewerChronologyResultsKey = null;
   const params = buildViewerQueryParams({
     includePaging: true,
     includeMapBbox: false
   });
 
-  const response = await fetch(
-    `/api/viewer/records?${params.toString()}`,
-    {
-      method: "GET",
-      cache: "no-store",
-      credentials: "include"
+  const queryKey = params.toString();
+  cancelViewerRecordRequests();
+  const controller = new AbortController();
+  viewerRecordsRequest = controller;
+  try {
+    const response = await fetch(`/api/viewer/records?${params.toString()}`, {
+      method: "GET", cache: "no-store", credentials: "include", signal: controller.signal
+    });
+    const data = await response.json();
+    if (controller.signal.aborted || viewerRecordsRequest !== controller ||
+        queryKey !== buildViewerQueryParams({includePaging:true,includeMapBbox:false}).toString()) return null;
+    if (!response.ok || !data.ok) {
+      throw new Error(data.detail || data.error || "Failed to load viewer records");
     }
-  );
 
-  const data = await response.json();
+    /*
+      The query has changed successfully, so stale map-fit data from the
+      previous query must not be reused by the Current results target button.
+    */
+    viewerMapLayers = {};
 
-  if (!response.ok || !data.ok) {
-    throw new Error(
-      data.detail ||
-      data.error ||
-      "Failed to load viewer records"
+    Object.keys(VIEWER_CLUSTER_GROUPS).forEach((groupKey) => {
+      viewerCentroidGeojsonByGroup[groupKey] = {
+        type: "FeatureCollection",
+        features: []
+      };
+    });
+
+    viewerListRecords = [];
+    viewerTotalCount = Number(data.total || 0);
+
+    viewerRecordTypeCounts = data.record_type_counts || {};
+
+    viewerRecordsByType = {};
+    viewerOffsetsByType = {};
+
+    VIEWER_RECORD_TYPES.forEach((type) => {
+      viewerRecordsByType[type] = [];
+      viewerOffsetsByType[type] = 0;
+    });
+
+    setViewerResultsCountText(
+      `${formatCount(viewerTotalCount)} ${
+        viewerTotalCount === 1 ? t("record", "record") : t("records", "records")
+      }`
     );
+
+    renderViewerResults();
+    renderViewerActiveFilterChips();
+    updateShowResultsOnMapButton();
+    updateViewerResultsExportButtonState();
+
+    return viewerListRecords;
+  } catch (error) {
+    if (controller.signal.aborted || error.name === "AbortError") return null;
+    throw error;
+  } finally {
+    if (viewerRecordsRequest === controller) viewerRecordsRequest = null;
   }
-
-  if(params.toString()!==buildViewerQueryParams({includePaging:true,includeMapBbox:false}).toString()) return viewerListRecords;
-
-  /*
-    The query has changed successfully, so stale map-fit data from the
-    previous query must not be reused by the Current results target button.
-  */
-  viewerMapLayers = {};
-
-  Object.keys(VIEWER_CLUSTER_GROUPS).forEach((groupKey) => {
-    viewerCentroidGeojsonByGroup[groupKey] = {
-      type: "FeatureCollection",
-      features: []
-    };
-  });
-
-  viewerListRecords = [];
-  viewerTotalCount = Number(data.total || 0);
-
-  viewerRecordTypeCounts = data.record_type_counts || {};
-
-  viewerRecordsByType = {};
-  viewerOffsetsByType = {};
-
-  VIEWER_RECORD_TYPES.forEach((type) => {
-    viewerRecordsByType[type] = [];
-    viewerOffsetsByType[type] = 0;
-  });
-
-  setViewerResultsCountText(
-    `${formatCount(viewerTotalCount)} ${
-      viewerTotalCount === 1 ? t("record", "record") : t("records", "records")
-    }`
-  );
-
-  renderViewerResults();
-  renderViewerActiveFilterChips();
-  updateShowResultsOnMapButton();
-  updateViewerResultsExportButtonState();
-
-  return viewerListRecords;
 }
 
 async function reloadOpenViewerResultGroups() {
@@ -5544,8 +5583,12 @@ async function reloadOpenViewerResultGroups() {
 
 async function loadViewerRecordsForType(recordType, { offset = 0 } = {}) {
   const type = String(recordType || "").trim();
-  if (!type) return [];
+  if (!type || (window.ViewerChronology?.isActive() && !window.ViewerChronology.isReady())) return [];
 
+  const previous = viewerGroupRequests.get(type);
+  previous?.abort();
+  const controller = new AbortController();
+  viewerGroupRequests.set(type, controller);
   viewerLoadingTypes.add(type);
   renderViewerResults();
 
@@ -5553,20 +5596,28 @@ async function loadViewerRecordsForType(recordType, { offset = 0 } = {}) {
     includePaging: false,
     includeMapBbox: false
   });
+  const queryKey = params.toString();
 
   params.set("recordType", type);
   params.set("recordTypes", type);
   params.set("limit", String(viewerPageLimit));
   params.set("offset", String(offset));
+  if (type === "monument" && window.ViewerChronology?.isActive()) {
+    const ids = window.ViewerChronology.recordPage(offset, viewerPageLimit);
+    if (ids !== null) params.set("chronologyPageIds", ids.join(","));
+  }
 
   try {
     const response = await fetch(`/api/viewer/records-by-type?${params.toString()}`, {
       cache: "no-store",
       method: "GET",
-      credentials: "include"
+      credentials: "include",
+      signal: controller.signal
     });
 
     const data = await response.json();
+    if (controller.signal.aborted || viewerGroupRequests.get(type) !== controller ||
+        queryKey !== buildViewerQueryParams({includePaging:false,includeMapBbox:false}).toString()) return [];
 
     if (!response.ok || !data.ok) {
       throw new Error(data.detail || data.error || "Failed to load viewer records for layer");
@@ -5579,9 +5630,15 @@ async function loadViewerRecordsForType(recordType, { offset = 0 } = {}) {
 
     return viewerRecordsByType[type];
 
+  } catch (error) {
+    if (controller.signal.aborted || error.name === "AbortError") return [];
+    throw error;
   } finally {
-    viewerLoadingTypes.delete(type);
-    renderViewerResults();
+    if (viewerGroupRequests.get(type) === controller) {
+      viewerGroupRequests.delete(type);
+      viewerLoadingTypes.delete(type);
+      renderViewerResults();
+    }
   }
 }
 
@@ -5714,7 +5771,13 @@ function ensureViewerResultsRefreshButton() {
       button.setAttribute("aria-busy", "true");
       setViewerLoading(true, t("refreshing_results_list", "Refreshing results list..."));
       try {
-        await loadViewerRecords();
+        if (window.ViewerChronology?.isActive()) {
+          window.ViewerChronology.pause();
+          await window.ViewerChronology.refreshSnapshot();
+          syncViewerChronologyResults();
+        } else {
+          await loadViewerRecords();
+        }
         await reloadOpenViewerResultGroups();
         await loadViewerMap();
       } catch (error) {
@@ -5744,6 +5807,13 @@ function renderViewerResults() {
     `${formatCount(viewerTotalCount)} ${viewerTotalCount === 1 ? t("record", "record") : t("records", "records")}`
   );
 
+  const chronoState = window.ViewerChronology?.resultState();
+  if (chronoState && chronoState.count == null) {
+    const message = chronoState.loading ? t("loading_chronology", "Loading chronology...") : t("chronology_results_unavailable", "Chronology results unavailable");
+    setViewerResultsCountText(message);
+    viewerResultsList.innerHTML = `<div class="results-empty"><p>${escapeHtml(message)}</p></div>`;
+    return;
+  }
   const groupTypes = viewerResultGroupTypesForCurrentFilters();
 
   if (!groupTypes.length) {
@@ -5892,7 +5962,7 @@ function renderViewerResults() {
                             }).join("")
                           : `
                             <div class="results-empty viewer-result-group-empty">
-                              <p>${escapeHtml(t("open_layer_to_load_records", "Open this layer to load records."))}</p>
+                              ${chronoState ? `<button type="button" class="action-btn" data-viewer-load-chrono-records="${escapeHtml(recordType)}">${escapeHtml(t("load_records", "Load records"))}</button>` : `<p>${escapeHtml(t("open_layer_to_load_records", "Open this layer to load records."))}</p>`}
                             </div>
                           `
                     }
@@ -5934,6 +6004,13 @@ function renderViewerResults() {
         }
       });
     });
+
+  viewerResultsList.querySelectorAll("[data-viewer-load-chrono-records]").forEach(button => {
+    button.addEventListener("click", async () => {
+      try { await loadViewerRecordsForType(button.dataset.viewerLoadChronoRecords, {offset: 0}); }
+      catch (error) { setViewerStatus(error.message || "Could not load records", {isError: true}); }
+    });
+  });
 
   viewerResultsList
     .querySelectorAll("[data-viewer-group-prev]")
@@ -6098,6 +6175,12 @@ function getViewerCurrentMapFitCoordinates() {
 function updateShowResultsOnMapButton() {
   if (!showViewerResultsOnMapBtn) return;
 
+  if (window.ViewerChronology?.isActive()) {
+    const enabled = window.ViewerChronology.isReady() && window.ViewerChronology.count() > 0;
+    showViewerResultsOnMapBtn.disabled = !enabled;
+    showViewerResultsOnMapBtn.classList.toggle("is-disabled", !enabled);
+    return;
+  }
   const hasMatchingResults = Number(viewerTotalCount || 0) > 0;
   const hasMapCoordinates = getViewerCurrentMapFitCoordinates().length > 0;
 
@@ -6137,6 +6220,10 @@ async function fetchViewerResultsExtent() {
 
 async function showCurrentViewerResultsOnMap() {
   if (!viewerMap || !viewerMapLoaded) return;
+  if (window.ViewerChronology?.isActive()) {
+    window.ViewerChronology.fitResults();
+    return;
+  }
 
   const loadedRecords = getLoadedViewerGroupRecords();
 
@@ -16735,15 +16822,31 @@ function renderViewerLegend() {
 // --------------------------------------------------------
 // FILTER / RELOAD
 // --------------------------------------------------------
+// Timeline interactions now use the authorised local snapshot, including counts.
+function cancelViewerTimelineReload() {
+  cancelViewerRecordRequests();
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && window.ViewerChronology?.isActive()) {
+    void reloadViewer({includeMap: false});
+  }
+});
+
 async function reloadViewer({ includeMap = true } = {}) {
   window.ViewerCulturalPeriods?.refreshCatalogue();
-  window.ViewerChronology?.filtersChanged();
+  if (window.ViewerChronology?.isActive()) {
+    await window.ViewerChronology.filtersChanged();
+    syncViewerChronologyResults();
+    return;
+  }
+  cancelViewerTimelineReload();
   setViewerLoading(true, t("loading_records", "Loading records..."));
 
   try {
-    await loadViewerRecords();
+    const records = await loadViewerRecords();
 
-    if (includeMap) {
+    if (includeMap && records !== null) {
       await loadViewerMap();
     }
   } catch (error) {
@@ -17581,7 +17684,11 @@ document.addEventListener("app:languageChanged", async () => {
       (type) => !viewerCollapsedResultGroups.has(type)
     );
 
-    await loadViewerRecords();
+    if (window.ViewerChronology?.isActive()) {
+      await reloadViewer({ includeMap: false });
+    } else {
+      await loadViewerRecords();
+    }
 
     previouslyOpenTypes.forEach((type) => {
       viewerCollapsedResultGroups.delete(type);

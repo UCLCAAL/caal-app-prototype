@@ -7,6 +7,17 @@
  const I=window.publicViewerI18n,t=(key,fallback,vars={})=>I?.t(key,fallback,vars)||String(fallback||key).replace(/\{(\w+)\}/g,(all,k)=>vars[k]??all);
   const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
   let groups=new Map(),version=0,countController=null;
+  // Finish requests already in flight, but do not start queued count requests
+  // in a hidden tab. Abort also releases a suspended worker on filter changes.
+  function waitUntilVisible(signal){
+   if(signal.aborted||!document.hidden)return Promise.resolve();
+   return new Promise(resolve=>{
+    const finish=()=>{document.removeEventListener('visibilitychange',check);signal.removeEventListener('abort',finish);resolve();};
+    const check=()=>{if(!document.hidden)finish();};
+    document.addEventListener('visibilitychange',check);signal.addEventListener('abort',finish,{once:true});
+    if(signal.aborted||!document.hidden)finish();
+   });
+  }
   function paramsFor(type){const p=filters();p.set('types',type);return p;}
   function updateSummary(){const all=[...groups.values()];const complete=all.every(g=>g.count!==null);
    const failures=all.some(g=>g.countError);retry.hidden=!failures;
@@ -83,6 +94,8 @@
    await beforeCounts();if(current!==version||controller.signal.aborted)return;
    async function countWorker(){
     while(current===version&&!controller.signal.aborted&&next<queue.length){
+     await waitUntilVisible(controller.signal);
+     if(current!==version||controller.signal.aborted||next>=queue.length)return;
      const g=queue[next++];
      try{const data=await get('/counts?'+paramsFor(g.type),controller.signal);if(current!==version)return;
       g.count=Number(data.count);

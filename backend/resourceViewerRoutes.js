@@ -3208,14 +3208,21 @@ router.get("/chronology", async (req,res) => {
     const query={...req.query,recordTypes:"monument"};
     delete query.chronoFrom; delete query.chronoTo;
     const filter=buildViewerWhereSql({req:{query},session,tableAlias:"v"});
-    const {rows}=await pool.query(`SELECT DISTINCT m.id, v.caal_id, v.display_label, v.dataset_label, v.source_schema, v.source_table, v.source_row_id, ${sourceScopeCaseSql("$1", "v")} AS source_scope, ${storageScopeCaseSql("v")} AS storage_scope, ${isEditableSql("$1", "v", session)} AS is_editable, ST_X(m.geom) AS lng, ST_Y(m.geom) AS lat, m."Start Date" AS start_year, m."End Date" AS end_year, m."Descriptive Date" AS descriptive_date, m.cultural_periods_arr AS period_ids
+    const {rows}=await pool.query(`SELECT DISTINCT m.id, v.caal_id, v.display_label, v.dataset_label, v.source_schema, v.source_table, v.source_row_id, ${sourceScopeCaseSql("$1", "v")} AS source_scope, ${storageScopeCaseSql("v")} AS storage_scope, ${isEditableSql("$1", "v", session)} AS is_editable, ST_X(m.geom) AS lng, ST_Y(m.geom) AS lat, m."Start Date" AS start_year, m."End Date" AS end_year, m."Descriptive Date" AS descriptive_date, m.cultural_periods_arr AS period_ids,
+      v.filter_monument_type_concept_ids AS monument_type_ids,
+      v.filter_monument_types AS monument_types
       FROM ${VIEWER_BASE_MV} v JOIN ui.mv_monuments_caal m ON v.source_row_id=m.id::text
       ${filter.whereSql} AND v.record_type='monument' AND v.source_schema='public' AND v.source_table='CAAL_Monuments'
+      ORDER BY v.display_label NULLS LAST, v.caal_id, v.source_row_id
       LIMIT 100001`,filter.values);
     if(rows.length>100000) return res.status(413).json({ok:false,error:"Chronology population exceeds limit"});
+    if (res.destroyed) return;
     const concepts=await pool.query(`SELECT concept_id AS id,date_from AS start_year,date_to AS end_year FROM ui.v_lkp_cultural_periods_context`);
+    if (res.destroyed) return;
+    const monumentTypes=await pool.query(`SELECT concept_id AS id,parent_id AS parent FROM ui.v_lkp_site_types_context WHERE concept_id IS NOT NULL`);
+    if (res.destroyed) return;
     res.set("Cache-Control","no-store");
-    res.json({ok:true,records:rows,concepts:concepts.rows});
+    res.json({ok:true,records:rows,concepts:concepts.rows,monument_type_tree:monumentTypes.rows});
   } catch(error) { console.error("Viewer chronology:",error); res.status(500).json({ok:false,error:"Unable to load chronology"}); }
 });
 
@@ -3266,6 +3273,18 @@ router.get("/records", async (req, res) => {
     countsResult.rows.forEach((row) => {
       recordTypeCounts[row.record_type] = Number(row.count || 0);
     });
+
+    // The Viewer group summary does not consume the page of enriched cards.
+    // Keep the original response for existing clients; group pages still use records-by-type.
+    if (res.destroyed) return;
+    if (req.query.summaryOnly === "1") {
+      return res.json({
+        ok: true, records: [],
+        total: Object.values(recordTypeCounts).reduce((sum, count) => sum + count, 0),
+        limit, offset, scopes: filter.scopes, record_types: filter.recordTypes,
+        record_type_counts: recordTypeCounts
+      });
+    }
 
     const limitParam = filter.values.length + 1;
     const offsetParam = filter.values.length + 2;
@@ -3460,8 +3479,21 @@ router.get("/records-by-type", async (req, res) => {
   }
 
   try {
+    // The authenticated chronology snapshot has already evaluated MT/CP/date filters.
+    // Explicit IDs are only an authorised record lookup; session, scope and all other filters still apply.
+    const fastPage = req.query.chronologyPageIds !== undefined;
+    let pageIds = [];
+    let filterReq = req;
+    if (fastPage) {
+      if (!viewerChronologyAllowed(session) || recordType !== "monument") return res.status(403).json({ok:false,error:"Central CAAL chronology required"});
+      pageIds = unique(parseCsvParam(req.query.chronologyPageIds));
+      if (pageIds.length > limit || pageIds.some(id => !/^\d{1,18}$/.test(id))) return res.status(400).json({ok:false,error:"Invalid chronology record page"});
+      const query = {...req.query,recordTypes:"monument"};
+      for (const name of ["chronoFrom","chronoTo","monumentTypes","culturalPeriods"]) delete query[name];
+      filterReq = {query};
+    }
     const filter = buildViewerWhereSql({
-      req,
+      req: filterReq,
       session,
       baseParamIndex: 1,
       tableAlias: "v"
@@ -3478,6 +3510,10 @@ router.get("/records-by-type", async (req, res) => {
       });
     }
 
+    if (fastPage) {
+      filter.whereSql += ` AND v.source_schema='public' AND v.source_table='CAAL_Monuments' AND v.source_row_id = ANY($${filter.values.length+1}::text[])`;
+      filter.values.push(pageIds);
+    }
     const recordTypeParam = filter.values.length + 1;
     const limitParam = filter.values.length + 2;
     const offsetParam = filter.values.length + 3;
@@ -3614,7 +3650,7 @@ router.get("/records-by-type", async (req, res) => {
         ...filter.values,
         recordType,
         limit,
-        offset
+        fastPage ? 0 : offset
       ]
     );
 

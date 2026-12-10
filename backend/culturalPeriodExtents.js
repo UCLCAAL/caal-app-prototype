@@ -180,7 +180,8 @@ router.post('/geometry-operation',wrap(async(req,res)=>{
 
 router.post('/save',wrap(async(req,res)=>{
   const b=req.body||{},action=b.action||'save';
-  if(!['save','restore'].includes(action))throw fail(400,'Unknown action.');
+  if(!['save','restore','revise'].includes(action))throw fail(400,'Unknown action.');
+  if(action==='revise'&&!b.extent_id)throw fail(400,'Choose an existing extent.');
   if(action==='restore'&&(!b.extent_id||!Number.isInteger(b.restore_revision)))throw fail(400,'Choose a saved revision.');
   const client=await pool.connect();
   try{
@@ -202,7 +203,23 @@ router.post('/save',wrap(async(req,res)=>{
     }
     const status=current?.review_status;
     const next='draft',note='';
-    if((owner!==req.actor&&!req.extentAdmin)||(status&&status!=='draft'))throw fail(403,'This extent cannot currently be edited.');
+    if(action==='revise'){
+      if(!['approved','withdrawn'].includes(status))throw fail(409,'Only an approved or withdrawn extent can be reopened as a draft.');
+      // Verify that the live approved view agrees with the current publication state.
+      // Abort the whole transaction if appending a draft would change public visibility.
+      const published=async()=> (await client.query('SELECT revision FROM cultural_period_extents.v_approved WHERE extent_id=$1',[id])).rows.map(r=>Number(r.revision));
+      const before=await published();
+      if(status==='approved'?(before.length!==1||before[0]!==Number(current.revision)):before.length!==0)throw fail(409,'Publication state is inconsistent. No draft was created.');
+      const rev=Number(current.revision)+1;
+      await client.query(`INSERT INTO cultural_period_extents.revisions(extent_id,revision,geom,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,review_status,editor_id,review_note,editor_parts,reference_usage) SELECT extent_id,$3,geom,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,'draft',$4,$5,editor_parts,reference_usage FROM cultural_period_extents.revisions WHERE extent_id=$1 AND revision=$2`,[id,current.revision,rev,req.actor,`${status==='approved'?'Revision of approved':'Restored withdrawn'} version ${current.revision}`]);
+      if(JSON.stringify(await published())!==JSON.stringify(before))throw fail(409,'The draft would change public visibility. No changes were saved.');
+      await client.query('COMMIT');return res.json({extent_id:id,revision:rev,review_status:'draft'});
+    }
+    const reopening=action==='save'&&['approved','withdrawn'].includes(status);
+    if((owner!==req.actor&&!req.extentAdmin)||(status&&status!=='draft'&&!reopening))throw fail(403,'This extent cannot currently be edited.');
+    const published=async()=> (await client.query('SELECT revision FROM cultural_period_extents.v_approved WHERE extent_id=$1',[id])).rows.map(r=>Number(r.revision));
+    const before=current?await published():[];
+    if(reopening&&(status==='approved'?(before.length!==1||before[0]!==Number(current.revision)):before.length!==0))throw fail(409,'Publication state is inconsistent. No changes were saved.');
     // Dates are captured from the vocabulary at creation and retained on later revisions.
     const parseYear=v=>{if(v==null||String(v).trim()==='')return null; if(!/^-?\d+$/.test(String(v).trim()))throw fail(400,'The vocabulary contains an invalid year.');return Number(v);};
     if(action==='restore'){
@@ -217,6 +234,7 @@ router.post('/save',wrap(async(req,res)=>{
       const valid=await client.query(`SELECT ST_IsValid(g) AS valid, ST_IsValidReason(g) AS reason FROM (SELECT ST_SetSRID(ST_GeomFromGeoJSON($1),4326) AS g) q`,[values[0]]);
       let parts=null; if(!valid.rows[0].valid){if(b.preserve_parts!==true)throw fail(400,`Invalid polygon: ${valid.rows[0].reason}`);parts=JSON.stringify(JSON.parse(values[0]).coordinates);values[0]=JSON.stringify(await partitionFootprint(client,values[0]));}
       await client.query(`INSERT INTO cultural_period_extents.revisions(extent_id,revision,geom,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,review_status,editor_id,review_note,editor_parts,reference_usage) VALUES($1,$2,ST_SetSRID(ST_GeomFromGeoJSON($3),4326),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb)`,[id,rev,...values,next,req.actor,note,parts,JSON.stringify(validateUsage(b.reference_usage))]);
+    if(JSON.stringify(await published())!==JSON.stringify(before))throw fail(409,'The edit would change public visibility. No changes were saved.');
     await client.query('COMMIT');res.json({extent_id:id,revision:rev,review_status:next});
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
