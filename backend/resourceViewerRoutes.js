@@ -20,7 +20,7 @@ const router = express.Router();
 
 // Time connection acquisition separately from query execution. Do not start
 // work for a disconnected client, even if it disconnected in the pool queue.
-async function viewerReadQuery(req, operation, sql, values) {
+async function viewerReadQuery(req, operation, sql, values, spatialSql = null) {
   const started = Date.now();
   const disconnected = () => req.res?.destroyed || req.res?.writableEnded;
   const check = () => {
@@ -41,9 +41,62 @@ async function viewerReadQuery(req, operation, sql, values) {
   const acquired = Date.now();
   let executed = false;
   let queryError;
+  const tuneClusters = operation === "clusters" && process.env.CAAL_VIEWER_CLUSTER_OPTIMISE === "1";
+  let queryPath = "base";
+  let fallbackReason = spatialSql ? "refresh-or-stale" : "disabled-or-incompatible";
   try {
     check();
     executed = true;
+    if (spatialSql) {
+      // The refresh job commits each materialised view and its status marker
+      // atomically. Read status and rows from one MVCC snapshot, without
+      // acquiring the scheduled job's advisory lock or blocking its launch.
+      let transaction = false;
+      try {
+        await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+        transaction = true;
+        if (tuneClusters) await client.query("SET LOCAL jit = off");
+        const status = await client.query(`
+            SELECT COALESCE(s.refreshed_at >= b.refreshed_at, false)
+              AND to_regclass('ui.mv_resource_viewer_spatial') IS NOT NULL AS ready
+            FROM (SELECT 1) seed
+            LEFT JOIN ui.app_cache_status b ON b.cache_key = 'resource_viewer_base_cache'
+            LEFT JOIN ui.app_cache_status s ON s.cache_key = 'resource_viewer_spatial_cache'
+          `);
+        if (status.rows[0]?.ready === true) {
+          check();
+          queryPath = "spatial";
+          const result = await client.query(spatialSql, values);
+          await client.query("COMMIT");
+          transaction = false;
+          return result;
+        }
+        await client.query("ROLLBACK");
+        transaction = false;
+      } catch (error) {
+        if (transaction) await client.query("ROLLBACK");
+        // Only recover from a missing/incompatible deployment or grants.
+        // Do not repeat expensive queries on timeout or disconnect.
+        if (!["42P01", "42703", "42501", "42883"].includes(error.code)) throw error;
+        fallbackReason = "spatial-schema-or-grant";
+        console.warn("[Viewer spatial fallback]", { code: error.code });
+      }
+      queryPath = "base";
+      check();
+    }
+    if (tuneClusters) {
+      await client.query("BEGIN READ ONLY");
+      try {
+        await client.query("SET LOCAL jit = off");
+        check();
+        const result = await client.query(sql, values);
+        await client.query("COMMIT");
+        return result;
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      }
+    }
     return await client.query(sql, values);
   } catch (error) {
     if (executed) queryError = error;
@@ -54,7 +107,8 @@ async function viewerReadQuery(req, operation, sql, values) {
     if (finished - started >= 1000 || disconnected() || process.env.VIEWER_QUERY_DEBUG === "true") {
       console.info("[Viewer query]", { operation, queueMs: acquired - started,
         executionMs: executed ? finished - acquired : 0, executed,
-        disconnected: Boolean(disconnected()) });
+        disconnected: Boolean(disconnected()),
+        ...(operation === "clusters" ? { queryPath, jitDisabled: tuneClusters, ...(queryPath === "base" ? { fallbackReason } : {}) } : {}) });
     }
   }
 }
@@ -1039,8 +1093,10 @@ function buildViewerWhereSql({
     ? null
     : parseBboxParam(req.query.bbox);
 
+  let viewportPredicate = null;
   if (bbox) {
-    clauses.push(`
+    const envelopeSql = `ST_MakeEnvelope($${index}, $${index + 1}, $${index + 2}, $${index + 3}, 4326)`;
+    const bboxClause = `
       (
         ${p}geom_4326 && ST_MakeEnvelope(
           $${index},
@@ -1060,7 +1116,9 @@ function buildViewerWhereSql({
           )
         )
       )
-    `);
+    `;
+    clauses.push(bboxClause);
+    viewportPredicate = { bbox, bboxClause, envelopeSql };
 
     values.push(
       bbox.minLng,
@@ -1095,7 +1153,8 @@ function buildViewerWhereSql({
     scopes,
     recordTypes,
     filterMode,
-    scopedFilters
+    scopedFilters,
+    viewportPredicate
   };
 }
 
@@ -4006,6 +4065,88 @@ function viewerClusterCellSizeForZoom(zoomValue) {
   return 0;
 }
 
+// Spatial MV mirrors only mappable rows of the authenticated base. Keep the
+// original builder and deny the fast path for any predicate using a missing
+// base column (including exact footprint and text searches).
+function viewerSpatialClusterWhere(filter) {
+  const reject = (reason, detail = {}) => {
+    if (process.env.VIEWER_QUERY_DEBUG === "true") {
+      console.info("[Viewer spatial eligibility]", { reason, ...detail });
+    }
+    return null;
+  };
+  if (process.env.CAAL_VIEWER_SPATIAL_FAST_PATH !== "1") return reject("feature-disabled");
+  if (filter.values[0] !== "caal") return reject("workspace-incompatible");
+  const allowed = new Set([
+    "record_type", "source_schema", "source_table", "source_row_id", "caal_id",
+    "caal_id_norm", "assigned_workspace_code", "created_by_app_user_id",
+    "centroid_4326", "longitude", "latitude", "filter_country", "filter_country_canonical",
+    "filter_monument_types", "filter_monument_type_concept_ids", "filter_condition_levels",
+    "filter_deterioration_causes", "filter_risk_levels"
+  ]);
+  const missing = [...new Set([...filter.whereSql.matchAll(/\bv\.([a-z_][a-z0-9_]*)/gi)]
+    .map(m => m[1]).filter(column => !allowed.has(column)))];
+  if (missing.length) return reject("missing-spatial-columns", { columns: missing });
+  // Keep CP/date subqueries and national coverage on the original path until
+  // their complete semantics have been tested with the spatial cache.
+  if (/ui\.mv_monuments_caal/i.test(filter.whereSql)) return reject("chronology-filter");
+  const old = `${sourceScopeCaseSql("$1", "v")} = ANY($2::text[])`;
+  if (!filter.whereSql.includes(old)) return reject("scope-predicate-mismatch");
+  const scopes = new Set(filter.scopes);
+  if ([...scopes].some(scope => !["workspace", "all_caal"].includes(scope))) return reject("unsupported-scope", { scopes: [...scopes] });
+  let scopeSql;
+  if (scopes.has("workspace") && scopes.has("all_caal")) {
+    scopeSql = `($1::text = 'caal' AND $2::text[] @> ARRAY['workspace','all_caal']::text[])`;
+  } else if (scopes.has("workspace")) {
+    scopeSql = `(v.source_schema IS NOT DISTINCT FROM $1::text AND 'workspace' = ANY($2::text[]))`;
+  } else if (scopes.has("all_caal")) {
+    scopeSql = `(v.source_schema IS DISTINCT FROM $1::text AND 'all_caal' = ANY($2::text[]))`;
+  } else return reject("empty-scope");
+  return filter.whereSql.replace(old, scopeSql);
+}
+
+// Only cluster queries use this rewrite. The scope selection has already
+// been intersected with the session's allowed scopes by the shared builder.
+function viewerBaseClusterPlan(filter, req) {
+  const enabled = process.env.CAAL_VIEWER_CLUSTER_OPTIMISE === "1";
+  let where = filter.whereSql;
+  let viewportMode = "exact";
+  if (!enabled) return { where, viewportMode, average: false };
+
+  if (filter.values[0] === "caal") {
+    const old = `${sourceScopeCaseSql("$1", "v")} = ANY($2::text[])`;
+    const scopes = new Set(filter.scopes);
+    if (where.includes(old) && scopes.size &&
+        [...scopes].every(scope => ["workspace", "all_caal"].includes(scope))) {
+      const scopeSql = scopes.size === 2
+        ? `($1::text = 'caal' AND $2::text[] @> ARRAY['workspace','all_caal']::text[])`
+        : scopes.has("workspace")
+          ? `(v.source_schema IS NOT DISTINCT FROM $1::text AND 'workspace' = ANY($2::text[]))`
+          : `(v.source_schema IS DISTINCT FROM $1::text AND 'all_caal' = ANY($2::text[]))`;
+      where = where.replace(old, scopeSql);
+    }
+    // Experimental: only use after auditing that anchors lie on footprints.
+    // Outside anchors still require the original exact footprint predicate.
+    const viewport = filter.viewportPredicate;
+    const zoom = Number(req.query.zoom);
+    if (process.env.CAAL_VIEWER_CONDITIONAL_BBOX === "1" &&
+        Number.isFinite(zoom) && zoom < 6 && viewport &&
+        !req.query.spatialPolygon && !req.query.adminBoundaryId) {
+      const { bbox, bboxClause, envelopeSql } = viewport;
+      if (bbox.minLng >= -180 && bbox.maxLng <= 180 && bbox.minLat >= -90 &&
+          bbox.maxLat <= 90 && bbox.minLng < bbox.maxLng && bbox.minLat < bbox.maxLat &&
+          where.includes(bboxClause)) {
+        where = where.replace(bboxClause, () => `(CASE
+          WHEN v.centroid_4326 && ${envelopeSql} THEN true
+          ELSE ${bboxClause}
+        END)`);
+        viewportMode = "conditional";
+      }
+    }
+  }
+  return { where, viewportMode, average: true };
+}
+
 router.get("/clusters", async (req, res) => {
   const session = requireSession(req, res);
   if (!session) return;
@@ -4044,14 +4185,14 @@ router.get("/clusters", async (req, res) => {
 
     const cellParam = filter.values.length + 1;
 
-    const result = await viewerReadQuery(req, "clusters",
-      `
+    const basePlan = viewerBaseClusterPlan(filter, req);
+    const clusterSql = (relation, where, spatial = false) => `
       WITH filtered AS (
         SELECT
           v.record_type,
-          v.centroid_4326
-        FROM ${VIEWER_BASE_MV} v
-        ${filter.whereSql}
+          v.centroid_4326${spatial ? ", v.longitude, v.latitude" : ""}
+        FROM ${relation} v
+        ${where}
           AND v.centroid_4326 IS NOT NULL
       ),
       grouped AS (
@@ -4059,8 +4200,8 @@ router.get("/clusters", async (req, res) => {
           record_type,
           ST_SnapToGrid(centroid_4326, $${cellParam}::double precision) AS grid_geom,
           COUNT(*)::integer AS point_count,
-          ST_X(ST_Centroid(ST_Collect(centroid_4326)))::double precision AS lng,
-          ST_Y(ST_Centroid(ST_Collect(centroid_4326)))::double precision AS lat
+          ${spatial ? "AVG(longitude)" : basePlan.average ? "AVG(ST_X(centroid_4326))" : "ST_X(ST_Centroid(ST_Collect(centroid_4326)))"}::double precision AS lng,
+          ${spatial ? "AVG(latitude)" : basePlan.average ? "AVG(ST_Y(centroid_4326))" : "ST_Y(ST_Centroid(ST_Collect(centroid_4326)))"}::double precision AS lat
         FROM filtered
         GROUP BY
           record_type,
@@ -4087,8 +4228,25 @@ router.get("/clusters", async (req, res) => {
         )
       ) AS geojson
       FROM grouped
-      `,
-      [...filter.values, cellSize]
+      `;
+    if (process.env.VIEWER_QUERY_DEBUG === "true") {
+      console.info("[Viewer cluster filters]", {
+        zoom: Number(req.query.zoom),
+        baseViewportMode: basePlan.viewportMode,
+        baseCoordinateAveraging: basePlan.average,
+        bbox: Boolean(parseBboxParam(req.query.bbox)),
+        spatialPolygon: Boolean(req.query.spatialPolygon),
+        adminBoundary: Boolean(req.query.adminBoundaryId),
+        recordTypes: filter.recordTypes,
+        scopes: filter.scopes,
+        scopedFilters: filter.scopedFilters
+      });
+    }
+    const spatialWhere = viewerSpatialClusterWhere(filter);
+    const result = await viewerReadQuery(req, "clusters",
+      clusterSql(VIEWER_BASE_MV, basePlan.where),
+      [...filter.values, cellSize],
+      spatialWhere ? clusterSql("ui.mv_resource_viewer_spatial", spatialWhere, true) : null
     );
 
     return res.json({

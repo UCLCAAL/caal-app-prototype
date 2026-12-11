@@ -269,10 +269,10 @@ async function markCacheChecked(cacheKey, note) {
   );
 }
 
-async function markCacheRefreshed(cacheKey, viewName, snapshotAt) {
+async function markCacheRefreshed(cacheKey, viewName, snapshotAt, db = pool) {
   if (!cacheKey) return;
 
-  await pool.query(
+  await db.query(
     `
     INSERT INTO ui.app_cache_status (
       cache_key,
@@ -331,10 +331,28 @@ async function refreshView(viewConfig) {
 
   console.log(`[MV refresh] Refreshing ${viewName}...`);
 
-  await pool.query(`REFRESH MATERIALIZED VIEW CONCURRENTLY ${viewName}`);
-  await pool.query(`ANALYZE ${viewName}`);
-
-  await markCacheRefreshed(cacheKey, viewName, snapshotAt);
+  if (["ui.mv_resource_viewer_base", "ui.mv_resource_viewer_spatial"].includes(viewName)) {
+    // Publish rows and the matching freshness marker atomically. A failed
+    // ANALYZE or status update must not leave a newer base with an old marker.
+    const client = await pool.connect();
+    let releaseError;
+    try {
+      await client.query("BEGIN");
+      await client.query(`REFRESH MATERIALIZED VIEW CONCURRENTLY ${viewName}`);
+      await client.query(`ANALYZE ${viewName}`);
+      await markCacheRefreshed(cacheKey, viewName, snapshotAt, client);
+      await client.query("COMMIT");
+    } catch (error) {
+      try { await client.query("ROLLBACK"); } catch (rollbackError) { releaseError = rollbackError; }
+      throw error;
+    } finally {
+      client.release(releaseError);
+    }
+  } else {
+    await pool.query(`REFRESH MATERIALIZED VIEW CONCURRENTLY ${viewName}`);
+    await pool.query(`ANALYZE ${viewName}`);
+    await markCacheRefreshed(cacheKey, viewName, snapshotAt);
+  }
 
   refreshedThisRun.add(viewName);
   console.log(`[MV refresh] Done ${viewName}`);
