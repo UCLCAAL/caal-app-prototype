@@ -131,6 +131,12 @@ const MATERIALIZED_VIEWS = [
     changeCheck: VIEWER_SOURCES_CHANGED_SQL
   },
   {
+    name: "ui.mv_resource_viewer_spatial",
+    cacheKey: "resource_viewer_spatial_cache",
+    dependsOn: "ui.mv_resource_viewer_base",
+    catchUpCacheKey: "resource_viewer_base_cache"
+  },
+  {
     name: "ui.mv_viewer_national_coverage",
     cacheKey: "viewer_national_coverage_cache",
     dependsOn: "ui.mv_resource_viewer_base"
@@ -186,6 +192,22 @@ async function shouldSkip(viewConfig) {
 
   // Skip if the view this one derives from was skipped this run.
   if (dependsOn && skippedThisRun.has(dependsOn)) {
+    // A derived cache may need its first refresh, or may have failed on
+    // an earlier run even though its base was refreshed successfully.
+    if (viewConfig.catchUpCacheKey) {
+      const { rows } = await pool.query(`
+        SELECT b.refreshed_at IS NOT NULL AND
+          (d.refreshed_at IS NULL OR d.refreshed_at < b.refreshed_at) AS due
+        FROM (SELECT 1) AS seed
+        LEFT JOIN ui.app_cache_status b ON b.cache_key = $1
+        LEFT JOIN ui.app_cache_status d ON d.cache_key = $2
+      `, [viewConfig.catchUpCacheKey, cacheKey]);
+      if (rows[0]?.due === true) {
+        console.log(`[MV refresh] Catching up ${name}`);
+        return false;
+      }
+    }
+
     console.log(`[MV refresh] Skipping ${name} (${dependsOn} was skipped)`);
     return true;
   }
