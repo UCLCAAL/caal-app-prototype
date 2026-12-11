@@ -18,6 +18,48 @@ const {
 
 const router = express.Router();
 
+// Time connection acquisition separately from query execution. Do not start
+// work for a disconnected client, even if it disconnected in the pool queue.
+async function viewerReadQuery(req, operation, sql, values) {
+  const started = Date.now();
+  const disconnected = () => req.res?.destroyed || req.res?.writableEnded;
+  const check = () => {
+    if (disconnected()) {
+      const error = new Error("Viewer client disconnected");
+      error.code = "VIEWER_DISCONNECTED";
+      throw error;
+    }
+  };
+  check();
+  let client;
+  try {
+    client = await pool.connect();
+  } catch (error) {
+    console.warn("[Viewer query acquisition failed]", { operation, queueMs: Date.now() - started, disconnected: Boolean(disconnected()) });
+    throw error;
+  }
+  const acquired = Date.now();
+  let executed = false;
+  let queryError;
+  try {
+    check();
+    executed = true;
+    return await client.query(sql, values);
+  } catch (error) {
+    if (executed) queryError = error;
+    throw error;
+  } finally {
+    const finished = Date.now();
+    client.release(queryError);
+    if (finished - started >= 1000 || disconnected() || process.env.VIEWER_QUERY_DEBUG === "true") {
+      console.info("[Viewer query]", { operation, queueMs: acquired - started,
+        executionMs: executed ? finished - acquired : 0, executed,
+        disconnected: Boolean(disconnected()) });
+    }
+  }
+}
+
+
 const {
   buildMonumentRecordData,
   loadMonumentRecordFieldLabels,
@@ -194,7 +236,7 @@ async function loadReferenceLayer(recordType, req) {
   const simplifyTolerance = mapSimplifyToleranceForZoom(req.query.zoom);
   const g = config.geomColumn;
 
-  const result = await pool.query(
+  const result = await viewerReadQuery(req, "map-reference",
     `
     SELECT
       '${recordType}'::text AS record_type,
@@ -1601,7 +1643,7 @@ router.get("/results-extent", async (req, res) => {
       WHERE e IS NOT NULL
     `;
 
-    const result = await pool.query(sql, filter.values);
+    const result = await viewerReadQuery(req, "results-extent", sql, filter.values);
     const row = result.rows[0];
 
     if (!row) {
@@ -1617,6 +1659,7 @@ router.get("/results-extent", async (req, res) => {
       ]
     });
   } catch (error) {
+    if (req.res?.destroyed || error.code === "VIEWER_DISCONNECTED") return;
     console.error("viewer results-extent failed", error);
     return res.status(500).json({ ok: false, error: "extent_failed" });
   }
@@ -3172,10 +3215,12 @@ router.get("/cultural-periods", async (req,res) => {
   const policy=getViewerAccessPolicy(session);
   if (!viewerChronologyAllowed(session) || !policy.can_view_precise_geometry || !policy.allowed_scopes.includes('all_caal')) return res.status(403).json({ok:false,error:"Central CAAL Viewer required"});
   try {
-    const {rows}=await pool.query(`SELECT a.extent_id,a.concept_id,a.revision,a.title,a.extent_type,a.start_year,a.end_year,a.date_range,a.source_reference,a.source_uri,a.method,a.uncertainty_note,COALESCE(c.label_en,a.concept_id) AS concept_label,ST_AsGeoJSON(a.geom,15)::json AS geometry FROM cultural_period_extents.v_approved a LEFT JOIN ui.v_lkp_cultural_periods_context c ON c.concept_id=a.concept_id ORDER BY a.extent_id LIMIT 10001`);
+    const {rows}=await viewerReadQuery(req, "cultural-periods", `SELECT a.extent_id,a.concept_id,a.revision,a.title,a.extent_type,a.start_year,a.end_year,a.date_range,a.source_reference,a.source_uri,a.method,a.uncertainty_note,COALESCE(c.label_en,a.concept_id) AS concept_label,ST_AsGeoJSON(a.geom,15)::json AS geometry FROM cultural_period_extents.v_approved a LEFT JOIN ui.v_lkp_cultural_periods_context c ON c.concept_id=a.concept_id ORDER BY a.extent_id LIMIT 10001`);
     if(rows.length>10000) return res.status(413).json({ok:false,error:"Extent population exceeds limit"});
     res.set("Cache-Control","no-store");res.json({ok:true,extents:rows});
-  } catch(error) {console.error("Viewer cultural periods:",error);res.status(500).json({ok:false,error:"Unable to load cultural periods"});}
+  } catch(error) {
+    if (req.res?.destroyed || error.code === "VIEWER_DISCONNECTED") return;
+    console.error("Viewer cultural periods:",error);res.status(500).json({ok:false,error:"Unable to load cultural periods"});}
 });
 
 // Concept catalogue is independent of geometry visibility and chronological selection.
@@ -3186,18 +3231,20 @@ router.get("/cultural-period-concepts", async (req,res) => {
   if (!viewerChronologyAllowed(session) || !policy.can_view_precise_geometry || !policy.allowed_scopes.includes('all_caal')) return res.status(403).json({ok:false,error:"Central CAAL Viewer required"});
   try {
     const filter=buildViewerWhereSql({req:{query:{scopes:req.query.scopes,recordTypes:"monument"}},session,tableAlias:"v"});
-    const counts=await pool.query(`SELECT cp.id AS concept_id, count(DISTINCT m.id)::integer AS monument_count
+    const counts=await viewerReadQuery(req, "cultural-period-concepts", `SELECT cp.id AS concept_id, count(DISTINCT m.id)::integer AS monument_count
       FROM ${VIEWER_BASE_MV} v JOIN ui.mv_monuments_caal m ON v.source_row_id=m.id::text
       CROSS JOIN LATERAL unnest(m.cultural_periods_arr) AS cp(id)
       ${filter.whereSql} AND v.record_type='monument' AND v.source_schema='public' AND v.source_table='CAAL_Monuments'
       GROUP BY cp.id`,filter.values);
-    const concepts=await pool.query(`SELECT concept_id, parent_id, label_en, date_from AS start_year,date_to AS end_year,date_range,is_selectable,
+    const concepts=await viewerReadQuery(req, "cultural-period-concepts", `SELECT concept_id, parent_id, label_en, date_from AS start_year,date_to AS end_year,date_range,is_selectable,
        to_jsonb(c)->>'scope_note_en' AS scope_note,
        jsonb_build_object('en',label_en,'ru',label_ru,'zh',label_zh,'kk',label_kk,'ky',label_ky,'tg',label_tg,'tk',label_tk,'uz',label_uz) AS labels
        FROM ui.v_lkp_cultural_periods_context c ORDER BY sort_order NULLS LAST,concept_id`);
     const map=new Map(counts.rows.map(r=>[r.concept_id,r.monument_count]));
     res.set("Cache-Control","no-store");res.json({ok:true,concepts:concepts.rows.map(c=>({...c,monument_count:map.get(c.concept_id)||0}))});
-  } catch(error) {console.error("Viewer cultural period concepts:",error);res.status(500).json({ok:false,error:"Unable to load cultural period concepts"});}
+  } catch(error) {
+    if (req.res?.destroyed || error.code === "VIEWER_DISCONNECTED") return;
+    console.error("Viewer cultural period concepts:",error);res.status(500).json({ok:false,error:"Unable to load cultural period concepts"});}
 });
 
 router.get("/chronology", async (req,res) => {
@@ -3208,7 +3255,7 @@ router.get("/chronology", async (req,res) => {
     const query={...req.query,recordTypes:"monument"};
     delete query.chronoFrom; delete query.chronoTo;
     const filter=buildViewerWhereSql({req:{query},session,tableAlias:"v"});
-    const {rows}=await pool.query(`SELECT DISTINCT m.id, v.caal_id, v.display_label, v.dataset_label, v.source_schema, v.source_table, v.source_row_id, ${sourceScopeCaseSql("$1", "v")} AS source_scope, ${storageScopeCaseSql("v")} AS storage_scope, ${isEditableSql("$1", "v", session)} AS is_editable, ST_X(m.geom) AS lng, ST_Y(m.geom) AS lat, m."Start Date" AS start_year, m."End Date" AS end_year, m."Descriptive Date" AS descriptive_date, m.cultural_periods_arr AS period_ids,
+    const {rows}=await viewerReadQuery(req, "chronology", `SELECT DISTINCT m.id, v.caal_id, v.display_label, v.dataset_label, v.source_schema, v.source_table, v.source_row_id, ${sourceScopeCaseSql("$1", "v")} AS source_scope, ${storageScopeCaseSql("v")} AS storage_scope, ${isEditableSql("$1", "v", session)} AS is_editable, ST_X(m.geom) AS lng, ST_Y(m.geom) AS lat, m."Start Date" AS start_year, m."End Date" AS end_year, m."Descriptive Date" AS descriptive_date, m.cultural_periods_arr AS period_ids,
       v.filter_monument_type_concept_ids AS monument_type_ids,
       v.filter_monument_types AS monument_types
       FROM ${VIEWER_BASE_MV} v JOIN ui.mv_monuments_caal m ON v.source_row_id=m.id::text
@@ -3217,13 +3264,15 @@ router.get("/chronology", async (req,res) => {
       LIMIT 100001`,filter.values);
     if(rows.length>100000) return res.status(413).json({ok:false,error:"Chronology population exceeds limit"});
     if (res.destroyed) return;
-    const concepts=await pool.query(`SELECT concept_id AS id,date_from AS start_year,date_to AS end_year FROM ui.v_lkp_cultural_periods_context`);
+    const concepts=await viewerReadQuery(req, "chronology", `SELECT concept_id AS id,date_from AS start_year,date_to AS end_year FROM ui.v_lkp_cultural_periods_context`);
     if (res.destroyed) return;
-    const monumentTypes=await pool.query(`SELECT concept_id AS id,parent_id AS parent FROM ui.v_lkp_site_types_context WHERE concept_id IS NOT NULL`);
+    const monumentTypes=await viewerReadQuery(req, "chronology", `SELECT concept_id AS id,parent_id AS parent FROM ui.v_lkp_site_types_context WHERE concept_id IS NOT NULL`);
     if (res.destroyed) return;
     res.set("Cache-Control","no-store");
     res.json({ok:true,records:rows,concepts:concepts.rows,monument_type_tree:monumentTypes.rows});
-  } catch(error) { console.error("Viewer chronology:",error); res.status(500).json({ok:false,error:"Unable to load chronology"}); }
+  } catch(error) {
+    if (req.res?.destroyed || error.code === "VIEWER_DISCONNECTED") return;
+    console.error("Viewer chronology:",error); res.status(500).json({ok:false,error:"Unable to load chronology"}); }
 });
 
 router.get("/records", async (req, res) => {
@@ -3255,7 +3304,7 @@ router.get("/records", async (req, res) => {
       });
     }
 
-    const countsResult = await pool.query(
+    const countsResult = await viewerReadQuery(req, "records",
       `
       SELECT
         v.record_type,
@@ -3289,7 +3338,7 @@ router.get("/records", async (req, res) => {
     const limitParam = filter.values.length + 1;
     const offsetParam = filter.values.length + 2;
 
-    const result = await pool.query(
+    const result = await viewerReadQuery(req, "records",
       `
       WITH filtered AS (
         SELECT
@@ -3452,6 +3501,7 @@ router.get("/records", async (req, res) => {
       record_type_counts: recordTypeCounts
     });
   } catch (error) {
+    if (req.res?.destroyed || error.code === "VIEWER_DISCONNECTED") return;
     console.error("Resource viewer records failed:", error);
 
     return res.status(500).json({
@@ -3518,7 +3568,7 @@ router.get("/records-by-type", async (req, res) => {
     const limitParam = filter.values.length + 2;
     const offsetParam = filter.values.length + 3;
 
-    const result = await pool.query(
+    const result = await viewerReadQuery(req, "records-by-type",
       `
       WITH filtered AS (
         SELECT
@@ -3667,6 +3717,7 @@ router.get("/records-by-type", async (req, res) => {
       record_type: recordType
     });
   } catch (error) {
+    if (req.res?.destroyed || error.code === "VIEWER_DISCONNECTED") return;
     console.error("Resource viewer records-by-type failed:", error);
 
     return res.status(500).json({
@@ -3851,7 +3902,7 @@ router.get("/map", async (req, res) => {
         ];
       }
 
-      const result = await pool.query(
+      const result = await viewerReadQuery(req, "map",
         `
         SELECT
           v.record_type,
@@ -3926,6 +3977,7 @@ router.get("/map", async (req, res) => {
       layers
     });
   } catch (error) {
+    if (req.res?.destroyed || error.code === "VIEWER_DISCONNECTED") return;
     console.error(
       "Resource viewer map failed:",
       error
@@ -3992,7 +4044,7 @@ router.get("/clusters", async (req, res) => {
 
     const cellParam = filter.values.length + 1;
 
-    const result = await pool.query(
+    const result = await viewerReadQuery(req, "clusters",
       `
       WITH filtered AS (
         SELECT
@@ -4049,6 +4101,7 @@ router.get("/clusters", async (req, res) => {
       }
     });
   } catch (error) {
+    if (req.res?.destroyed || error.code === "VIEWER_DISCONNECTED") return;
     console.error("Resource viewer clusters failed:", error);
 
     return res.status(500).json({
@@ -4083,7 +4136,7 @@ router.get("/centroids", async (req, res) => {
       });
     }
 
-    const result = await pool.query(
+    const result = await viewerReadQuery(req, "centroids",
       `
       SELECT
         v.record_type,
@@ -4135,6 +4188,7 @@ router.get("/centroids", async (req, res) => {
       }
     });
   } catch (error) {
+    if (req.res?.destroyed || error.code === "VIEWER_DISCONNECTED") return;
     console.error("Resource viewer centroids failed:", error);
 
     return res.status(500).json({
@@ -4575,7 +4629,7 @@ router.get("/counts", async (req, res) => {
       });
     }
 
-    const result = await pool.query(
+    const result = await viewerReadQuery(req, "counts",
       `
       WITH filtered AS (
         SELECT
@@ -4623,6 +4677,7 @@ router.get("/counts", async (req, res) => {
       })
     });
   } catch (error) {
+    if (req.res?.destroyed || error.code === "VIEWER_DISCONNECTED") return;
     console.error("Resource viewer counts failed:", error);
 
     return res.status(500).json({

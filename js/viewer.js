@@ -72,6 +72,8 @@ let viewerLabelIndexes = { viewer: new Map(), monuments: new Map(), archive: new
 let viewerLabelLoadVersion = 0;
 
 let viewerOverviewAbortController = null;
+let viewerGeometryRequest = null;
+let viewerMapDeferred = false;
 let viewerOverviewRequestSequence = 0;
 let viewerSuppressMapReloadUntil = 0;
 
@@ -9070,6 +9072,7 @@ function addViewerCoordinateStatusBar() {
 }
 
 function initViewerMap() {
+  if (viewerMap) return;
   if (!mapElement || typeof maplibregl === "undefined") {
     console.error("MapLibre is not available.");
     return;
@@ -9233,8 +9236,19 @@ function initViewerMap() {
 
 
 async function loadViewerMap() {
-  if(window.ViewerChronology?.isActive()){window.ViewerChronology.draw();return;}
+  if(window.ViewerChronology?.isActive()){
+    viewerGeometryRequest?.abort();
+    viewerOverviewAbortController?.abort();
+    window.ViewerChronology.draw();
+    return;
+  }
   if (!viewerMap || !viewerMapLoaded) return;
+
+  if (document.hidden) { viewerMapDeferred = true; return; }
+  viewerGeometryRequest?.abort();
+  viewerMapDeferred = false;
+  const controller = new AbortController();
+  viewerGeometryRequest = controller;
 
   const geometryLayers =
     getGeometryQueryRecordTypes();
@@ -9287,6 +9301,7 @@ async function loadViewerMap() {
     centroidLayers.length
   ) {
     await loadViewerOverviewData();
+    if (controller.signal.aborted || window.ViewerChronology?.isActive()) return;
   } else {
     if (viewerOverviewAbortController) {
       viewerOverviewAbortController.abort();
@@ -9323,11 +9338,13 @@ async function loadViewerMap() {
 
     const response = await fetch(`/api/viewer/map?${params.toString()}`, {
       method: "GET",
-      credentials: "include"
+      credentials: "include",
+      signal: controller.signal
     });
 
     const data = await response.json();
 
+    if (controller.signal.aborted || viewerGeometryRequest !== controller) return;
     if (!response.ok || !data.ok) {
       throw new Error(data.detail || data.error || "Failed to load viewer map");
     }
@@ -9342,10 +9359,12 @@ async function loadViewerMap() {
     updateMapStatusLine();
     renderViewerLegend();
 
+    } catch (error) {
+      if (!controller.signal.aborted && error.name !== "AbortError") throw error;
     } finally {
-      if (shouldShowMapLoading) {
-        setViewerLoading(false);
-      }
+      if (viewerGeometryRequest === controller) viewerGeometryRequest = null;
+      // Each invocation must balance its own loading-counter increment.
+      if (shouldShowMapLoading) setViewerLoading(false);
     }
 }
 
@@ -16827,7 +16846,15 @@ function cancelViewerTimelineReload() {
   cancelViewerRecordRequests();
 }
 
+window.addEventListener("pageshow", event => {
+  if (event.persisted && viewerMap) viewerMap.resize();
+});
+
 document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && viewerMapDeferred && !window.ViewerChronology?.isActive()) {
+    viewerMapDeferred = false;
+    void loadViewerMap().catch(error => console.error("Deferred Viewer map load failed:", error));
+  }
   if (!document.hidden && window.ViewerChronology?.isActive()) {
     void reloadViewer({includeMap: false});
   }
