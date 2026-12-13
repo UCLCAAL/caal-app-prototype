@@ -29,9 +29,22 @@ function createPublicQuery(dbPool){
    client=await dbPool.connect();timing.queue_ms=performance.now()-started;
    if(signal?.aborted)throw aborted();
    listener=()=>release(true);signal?.addEventListener('abort',listener,{once:true});
-   const setup=performance.now();setupSent=true;await client.query(SETUP);timing.setup_ms=performance.now()-setup;
+   const setup=performance.now();setupSent=true;
+   // Read readiness and selected rows in the SAME snapshot. A base/centroid
+   // refresh committed between these statements must not switch generations.
+   await client.query(options.fastSql ? SETUP.replace('BEGIN READ ONLY','BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY') : SETUP);
+   timing.setup_ms=performance.now()-setup;
    if(signal?.aborted)throw aborted();
-   sqlStarted=performance.now();const result=await client.query(sql,values);timing.sql_ms=performance.now()-sqlStarted;sqlStarted=undefined;
+   sqlStarted=performance.now();
+   let selectedSql=sql;
+   if(options.fastSql){
+    const ready=await client.query('SELECT ready FROM viewer_public.v_resource_map_anchors_fast_ready');
+    if(signal?.aborted)throw aborted();
+    if(ready.rows[0]?.ready===true){selectedSql=options.fastSql;timing.stage+=':fast';}
+    else timing.stage+=':stale_fallback';
+    if(process.env.VIEWER_QUERY_DEBUG==='true')console.info('[Public Viewer spatial]',{stage:timing.stage});
+   }
+   const result=await client.query(selectedSql,values);timing.sql_ms=performance.now()-sqlStarted;sqlStarted=undefined;
    if(signal?.aborted)throw aborted();
    await client.query('COMMIT');return result;
   }catch(error){

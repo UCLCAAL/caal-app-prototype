@@ -137,6 +137,11 @@ const MATERIALIZED_VIEWS = [
     catchUpCacheKey: "resource_viewer_base_cache"
   },
   {
+    name: "ui.mv_resource_viewer_public_spatial",
+    cacheKey: "resource_viewer_public_spatial_cache",
+    publicSpatial: true
+  },
+  {
     name: "ui.mv_viewer_national_coverage",
     cacheKey: "viewer_national_coverage_cache",
     dependsOn: "ui.mv_resource_viewer_base"
@@ -239,10 +244,10 @@ async function shouldSkip(viewConfig) {
   return false;
 }
 
-async function markCacheChecked(cacheKey, note) {
+async function markCacheChecked(cacheKey, note, db = pool) {
   if (!cacheKey) return;
 
-  await pool.query(
+  await db.query(
     `
     INSERT INTO ui.app_cache_status (
       cache_key,
@@ -356,6 +361,62 @@ async function refreshView(viewConfig) {
 
   refreshedThisRun.add(viewName);
   console.log(`[MV refresh] Done ${viewName}`);
+}
+
+// Public cache has TWO dependencies: the base MV marker and the public RS
+// centroid generation. Check even when the base is skipped (catch-up / RS edits).
+async function refreshPublicViewerSpatial({ name, cacheKey }) {
+  if (failedThisRun.has("ui.mv_resource_viewer_base")) {
+    skippedThisRun.add(name);
+    console.log(`[MV refresh] Skipping ${name} (base refresh failed)`);
+    return;
+  }
+  const installed = await pool.query("SELECT to_regclass('ui.mv_resource_viewer_public_spatial') IS NOT NULL AS ok");
+  if (!installed.rows[0].ok) {
+    skippedThisRun.add(name);
+    return; // migration can be installed separately
+  }
+  const client = await pool.connect();
+  let releaseError;
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+    // Preserve the database timestamp's full precision (JS Date truncates microseconds).
+    const { rows } = await client.query(`SELECT s.rs_generation, b.refreshed_at::text AS base_at,
+      r.ready FROM ui.public_viewer_spatial_state s
+      JOIN ui.app_cache_status b ON b.cache_key='resource_viewer_base_cache'
+      CROSS JOIN viewer_public.v_resource_map_anchors_fast_ready r
+      WHERE s.singleton`);
+    const state = rows[0];
+    if (!state?.base_at) throw new Error("Public spatial cache: missing base refresh marker");
+    if (state.ready) {
+      await markCacheChecked(cacheKey, `${name} checked; dependencies unchanged`, client);
+      await client.query("COMMIT");
+      skippedThisRun.add(name);
+      console.log(`[MV refresh] Skipping ${name} (dependencies unchanged)`);
+      return;
+    }
+    console.log(`[MV refresh] Refreshing ${name}...`);
+    await client.query(`REFRESH MATERIALIZED VIEW CONCURRENTLY ${name}`);
+    await client.query(`ANALYZE ${name}`);
+    // A concurrent centroid mutation updates this same row. Under repeatable
+    // read that causes serialization failure rather than publishing mismatched
+    // rows and markers. A later cron run catches up; readers use the fallback.
+    const updated = await client.query(`UPDATE ui.public_viewer_spatial_state
+      SET cached_rs_generation=$1, cached_base_refreshed_at=$2, cached_at=clock_timestamp()
+      WHERE singleton AND rs_generation=$1`, [state.rs_generation, state.base_at]);
+    if (updated.rowCount !== 1) throw new Error("Public spatial cache: dependency generation changed");
+    const check = await client.query("SELECT ready FROM viewer_public.v_resource_map_anchors_fast_ready");
+    if (check.rows[0]?.ready !== true) throw new Error("Public spatial cache: readiness validation failed");
+    await markCacheRefreshed(cacheKey, name, state.base_at, client);
+    await client.query("COMMIT");
+    refreshedThisRun.add(name);
+    console.log(`[MV refresh] Done ${name}`);
+  } catch (error) {
+    try { await client.query("ROLLBACK"); } catch (rollbackError) { releaseError = rollbackError; }
+    throw error;
+  } finally {
+    client.release(releaseError);
+  }
 }
 
 async function rebuildMonumentAdminBoundaryMembership() {
@@ -562,7 +623,8 @@ async function main() {
 
     for (const viewConfig of MATERIALIZED_VIEWS) {
       try {
-        await refreshView(viewConfig);
+        if (viewConfig.publicSpatial) await refreshPublicViewerSpatial(viewConfig);
+        else await refreshView(viewConfig);
       } catch (error) {
         failed = true;
         failedThisRun.add(viewConfig.name);

@@ -262,7 +262,7 @@ function createPublicRouter(db, env=process.env) {
       const n=values.length+1;
       // Reuse each projected anchor for both grid coordinates and the average.
       // Without this boundary PostgreSQL can inline the expressions repeatedly.
-      rows=(await mapQuery('cluster_anchors',`WITH anchors AS MATERIALIZED (
+      const originalSql=`WITH anchors AS MATERIALIZED (
         SELECT record_type,source_row_id,caal_id,display_label,source_geometry_type,ST_Transform(anchor_4326,3857) AS p
         FROM viewer_public.v_resource_map_anchors WHERE ${where}
       ), cells AS (
@@ -274,7 +274,39 @@ function createPublicRouter(db, env=process.env) {
         CASE WHEN count(*)=1 THEN left(min(display_label),200) END AS display_label,
         record_type||':'||gx::text||':'||gy::text AS cluster_id,
         ST_AsGeoJSON(ST_Transform(ST_SetSRID(ST_MakePoint(avg(ST_X(p)),avg(ST_Y(p))),3857),4326),8)::json AS geometry
-      FROM cells GROUP BY record_type,gx,gy`,[...values,metresPerPixel*48])).rows;
+      FROM cells GROUP BY record_type,gx,gy`;
+      const params=[...values,metresPerPixel*48];
+      // Initial allowlist: type-only viewport clustering. All advanced/text
+      // filters, exact polygons, maximum zoom and shapes keep the old path.
+      const fastEligible=env.CAAL_PUBLIC_VIEWER_SPATIAL_FAST_PATH==='1'
+        && !f.spatialPolygon && f.values.length===1
+        && f.where==='record_type=ANY($1::text[])';
+      if(fastEligible){
+        const fastSql=`WITH cells AS (
+          SELECT record_type,source_row_id,caal_id,display_label,source_geometry_type,
+            projected_x,projected_y,floor(projected_x/$${n}) AS gx,floor(projected_y/$${n}) AS gy
+          FROM viewer_public.v_resource_map_anchors_fast
+          WHERE ${f.where} AND footprint_bbox_4326 && ST_MakeEnvelope($${k+1},$${k+2},$${k+3},$${k+4},4326)
+        ) SELECT record_type,count(*)::integer AS count,
+          CASE WHEN count(*)=1 THEN min(source_row_id) END AS source_row_id,
+          CASE WHEN count(*)=1 THEN min(source_geometry_type) END AS source_geometry_type,
+          CASE WHEN count(*)=1 THEN min(caal_id) END AS caal_id,
+          CASE WHEN count(*)=1 THEN left(min(display_label),200) END AS display_label,
+          record_type||':'||gx::text||':'||gy::text AS cluster_id,
+          ST_AsGeoJSON(ST_Transform(ST_SetSRID(ST_MakePoint(avg(projected_x),avg(projected_y)),3857),4326),8)::json AS geometry
+        FROM cells GROUP BY record_type,gx,gy`;
+        try {
+          rows=(await db.query(originalSql,params,{stage:'cluster_anchors',fastSql})).rows;
+        } catch(error) {
+          // Deployment/schema/permission problems can safely retry the original
+          // query. Do not double the load on timeout, cancellation or pool busy.
+          if(!['42P01','42703','42501','42883','55000'].includes(error.code)){
+            error.map_stage='cluster_anchors';throw error;
+          }
+          console.warn('Public spatial fast path unavailable; using original query',{code:error.code});
+          rows=(await mapQuery('cluster_anchors:schema_fallback',originalSql,params)).rows;
+        }
+      }else rows=(await mapQuery('cluster_anchors',originalSql,params)).rows;
     }
     // Fetch shapes only for individually represented non-point records. Do not carry
     // original geometries through the grouping query or join the cells to themselves.
