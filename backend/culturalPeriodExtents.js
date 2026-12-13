@@ -28,11 +28,11 @@ router.use(wrap(authorise));
 router.get('/access',(req,res)=>res.json({ok:true,converterEnabled:converterEnabled()}));
 // Bounded database work for the expensive spatial read and preview endpoints.
 let spatialActive=0;
-async function spatialQuery(sql,args){
+async function spatialQuery(sql,args,concave=false){
  if(spatialActive>=4)throw fail(429,'Spatial service is busy. Try again.');
  spatialActive++;let c;
- try{c=await pool.connect();await c.query('BEGIN');await c.query("SET LOCAL statement_timeout='12s'");const result=await c.query(sql,args);await c.query('COMMIT');return result;}
- catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e.code==='57014')throw fail(503,'Spatial request timed out. Zoom in or try again.');throw e;}
+ try{c=await pool.connect();await c.query('BEGIN');await c.query(concave?"SET LOCAL statement_timeout='25s'":"SET LOCAL statement_timeout='12s'");if(concave)await c.query('SET LOCAL jit=off');const result=await c.query(sql,args);await c.query('COMMIT');return result;}
+ catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e.code==='57014')throw fail(503,concave?'Concave hull exceeded the 25-second calculation limit. Try a higher hull ratio or a convex hull.':'Spatial request timed out. Zoom in or try again.');throw e;}
  finally{if(c)c.release();spatialActive--;}
 }
 // Fixed allowlist: never accept table names from the client.
@@ -89,10 +89,14 @@ router.get('/concepts',wrap(async(req,res)=>{
   const {rows} = await pool.query('SELECT * FROM ui.v_lkp_cultural_periods_context ORDER BY sort_order NULLS LAST, concept_id');
   res.json({converterEnabled:converterEnabled(),reviewer:req.reviewer,canEditAny:req.extentAdmin,actor:req.actor,concepts:rows.map(r=>({id:r.concept_id,parent:r.parent_id,label:resolveLabelWithFallback(r,lang,r.concept_id),labels:Object.fromEntries(['en','ru','zh','kk','ky','tg','tk','uz'].map(l=>[l,r[`label_${l}`] || r[`display_${l}`] || null])),selectable:r.is_selectable===true,date_range:r.date_range,start_year:r.date_from,end_year:r.date_to}))});
 }));
-const fields = `r.extent_id,r.revision,r.title,r.extent_type,r.start_year,r.end_year,r.date_range,r.source_reference,r.source_uri,r.method,r.uncertainty_note,r.review_status,r.editor_id,r.edited_at,r.review_note,r.editor_parts,r.reference_usage,ST_Area(r.geom::geography)/1000000 AS area_km2,ST_Perimeter(r.geom::geography)/1000 AS perimeter_km,ST_NumGeometries(r.geom) AS footprint_parts,ST_AsGeoJSON(r.geom,15)::json AS geometry`;
+router.get('/confidence',wrap(async(req,res)=>{
+  const {rows}=await pool.query('SELECT id,display_en FROM ui.v_lkp_cultural_period_extent_confidence ORDER BY sort_order,id');
+  res.json({options:rows});
+}));
+const fields = `r.extent_id,r.revision,r.title,r.extent_type,r.start_year,r.end_year,r.date_range,r.source_reference,r.source_uri,r.method,r.uncertainty_note,r.review_status,r.editor_id,r.edited_at,r.review_note,r.editor_parts,r.reference_usage,r.confidence_id,r.related_records,r.generation_metadata,ST_Area(r.geom::geography)/1000000 AS area_km2,ST_Perimeter(r.geom::geography)/1000 AS perimeter_km,ST_NumGeometries(r.geom) AS footprint_parts,ST_AsGeoJSON(r.geom,15)::json AS geometry`;
 router.get('/extents',wrap(async(req,res)=>{
   const {rows} = await pool.query(`SELECT e.concept_id,e.created_by,e.created_at,(SELECT username FROM public.v_app_user_session_profile WHERE user_id::text=e.created_by LIMIT 1) AS creator_name,(SELECT username FROM public.v_app_user_session_profile WHERE user_id::text=r.editor_id LIMIT 1) AS editor_name,${fields} FROM cultural_period_extents.extents e JOIN LATERAL (SELECT * FROM cultural_period_extents.revisions WHERE extent_id=e.extent_id ORDER BY revision DESC LIMIT 1) r ON true WHERE ($1::text IS NULL OR e.concept_id=$1) ORDER BY r.edited_at DESC`,[req.query.concept_id||null]);
-  const approved = await pool.query(`SELECT concept_id,extent_id,created_by,created_at,revision,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,ST_AsGeoJSON(geom,15)::json AS geometry FROM cultural_period_extents.v_approved WHERE ($1::text IS NULL OR concept_id=$1)`,[req.query.concept_id||null]);
+  const approved = await pool.query(`SELECT concept_id,extent_id,created_by,created_at,revision,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,approved_at AS edited_at,confidence_id,related_records,generation_metadata,ST_AsGeoJSON(geom,15)::json AS geometry FROM cultural_period_extents.v_approved WHERE ($1::text IS NULL OR concept_id=$1)`,[req.query.concept_id||null]);
   res.json({extents:rows,approved:approved.rows});
 }));
 router.get('/history/:id',wrap(async(req,res)=>{
@@ -120,6 +124,16 @@ router.post('/spatial-io',wrap(async(req,res)=>{
     child.stdin.end(JSON.stringify(b));
   });res.json(result);}finally{conversionActive=false;}
 }));
+function formatExtentDates(start,end,vocabularyStart,vocabularyEnd,vocabularyLabel){
+  const year=n=>`${Math.abs(n)} ${n<0?'BCE':'CE'}`;
+  if(start!==null&&(!Number.isInteger(start)||start===0)||end!==null&&(!Number.isInteger(end)||end===0)||start!==null&&end!==null&&start>end)return null;
+  if(start===vocabularyStart&&end===vocabularyEnd&&vocabularyLabel?.trim())return vocabularyLabel.trim();
+  if(start===null&&end===null)return null;
+  if(start===null)return `Until ${year(end)}`;
+  if(end===null)return `From ${year(start)}`;
+  if(start===end)return year(start);
+  return (start<0)===(end<0)?`${Math.abs(start)}–${year(end)}`:`${year(start)} – ${year(end)}`;
+}
 function data(b){
   const str=(k,max,required=false)=>{const v=b[k]??'';if(typeof v!=='string'||v.length>max||(required&&!v.trim()))throw fail(400,`Check ${k.replaceAll('_',' ')}.`);return v.trim();};
   const year=k=>{const v=b[k];if(v==null||v==='')return null;if(!Number.isInteger(v)||v===0||Math.abs(v)>2147483647)throw fail(400,'Years must be whole signed numbers.');return v;};
@@ -139,6 +153,40 @@ async function partitionFootprint(db,json){
  const q=await db.query(`WITH parts AS (SELECT ord, ST_SetSRID(ST_GeomFromGeoJSON(json_build_object('type','Polygon','coordinates',v)::text),4326) AS g FROM json_array_elements(($1::json)->'coordinates') WITH ORDINALITY AS x(v,ord)), checks AS (SELECT bool_and(ST_IsValid(g) AND NOT ST_IsEmpty(g)) AS valid FROM parts), overlap AS (SELECT EXISTS(SELECT 1 FROM parts a JOIN parts b ON a.ord<b.ord AND a.g && b.g WHERE ST_Relate(a.g,b.g,'T********')) AS bad), footprint AS (SELECT ST_Multi(ST_Union(g)) AS g FROM parts) SELECT checks.valid,overlap.bad,ST_IsValid(footprint.g) AS footprint_valid,ST_AsGeoJSON(footprint.g,15)::json AS geometry FROM checks,overlap,footprint`,[json]);
  const r=q.rows[0];if(!r.valid||r.bad||!r.footprint_valid)throw fail(400,'Split parts must be individually valid and must not overlap. Adjust or merge the parts before saving.');return r.geometry;
 }
+// Assess the already-authorised chronology snapshot points against a working footprint.
+// No record lookup or persistent write is performed by this endpoint.
+router.post('/monument-coverage',wrap(async(req,res)=>{
+ const policy=getViewerAccessPolicy(req.extentSession);
+ if(!policy.can_view || !policy.can_view_precise_geometry || !policy.allowed_scopes.includes('all_caal')) throw fail(403,'Viewer access required.');
+ const b=req.body||{},points=b.points;
+ if(!Array.isArray(points)||points.length>100000||points.some(p=>!Array.isArray(p)||p.length!==2||!p.every(Number.isFinite)||Math.abs(p[0])>180||Math.abs(p[1])>90))throw fail(400,'Invalid monument coordinates.');
+ const [json]=data({geometry:b.geometry,title:'Preview',extent_type:'political_control',method:'expert'});
+ const geometry=b.partition===true?JSON.stringify(await partitionFootprint({query:spatialQuery},json)):json;
+ const check=await spatialQuery(`WITH g AS (SELECT ST_SetSRID(ST_GeomFromGeoJSON($1),4326) AS geom) SELECT ST_IsValid(geom) AND NOT ST_IsEmpty(geom) AS valid FROM g`,[geometry]);
+ if(!check.rows[0]?.valid)throw fail(400,'Finish editing a valid extent before assessing coverage.');
+ const q=await spatialQuery(`WITH g AS MATERIALIZED (SELECT ST_SetSRID(ST_GeomFromGeoJSON($1),4326) AS geom), p AS (SELECT ord-1 AS idx, ST_SetSRID(ST_MakePoint((value->>0)::double precision,(value->>1)::double precision),4326) AS geom FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS x(value,ord)) SELECT idx FROM p CROSS JOIN g WHERE NOT ST_Covers(g.geom,p.geom) ORDER BY idx`,[geometry,JSON.stringify(points)]);
+ res.json({outside:q.rows.map(r=>Number(r.idx))});
+}));
+
+// Generate a preview from the same client-side authorised chronology snapshot as coverage.
+router.post('/monument-hull',wrap(async(req,res)=>{
+ const policy=getViewerAccessPolicy(req.extentSession);
+ if(!policy.can_view||!policy.can_view_precise_geometry||!policy.allowed_scopes.includes('all_caal'))throw fail(403,'Viewer access required.');
+ const b=req.body||{},points=b.points,ratio=b.ratio,buffer=b.buffer;
+ if(!Array.isArray(points)||points.length<1||points.length>100000||points.some(p=>!Array.isArray(p)||p.length!==2||!p.every(Number.isFinite)||Math.abs(p[0])>180||Math.abs(p[1])>=90))throw fail(400,'Choose mapped monument coordinates.');
+ if(!['convex','concave'].includes(b.algorithm)||typeof ratio!=='number'||ratio<0.4||ratio>1||!Number.isFinite(ratio)||typeof buffer!=='number'||!Number.isFinite(buffer)||buffer<0||buffer>100000)throw fail(400,'Invalid hull settings.');
+ let west=180,east=-180,south=90,north=-90;
+ for(const [x,y] of points){west=Math.min(west,x);east=Math.max(east,x);south=Math.min(south,y);north=Math.max(north,y);}
+ if(east-west>=180||north-south>=150)throw fail(400,'The points span a hemisphere or cross the longitude seam. Select a more local population.');
+ const proj=`+proj=aeqd +lat_0=${(south+north)/2} +lon_0=${(west+east)/2} +datum=WGS84 +units=m +no_defs`;
+ const concave=b.algorithm==='concave'&&ratio<1;
+ const hull=concave?'ST_ConcaveHull(g,$3,false)':'ST_ConvexHull(g)';
+ const q=await spatialQuery(`WITH coords AS MATERIALIZED (SELECT DISTINCT (value->>0)::double precision AS x,(value->>1)::double precision AS y FROM jsonb_array_elements($1::jsonb)), collected AS MATERIALIZED (SELECT ST_Transform(ST_SetSRID(ST_Collect(ST_MakePoint(x,y) ORDER BY x,y),4326),$2) AS g FROM coords WHERE $3::double precision>=0), h AS MATERIALIZED (SELECT ${hull} AS g FROM collected), buffered AS MATERIALIZED (SELECT CASE WHEN $4::double precision>0 THEN ST_Buffer(g,$4) ELSE g END AS g FROM h), restored AS MATERIALIZED (SELECT ST_Multi(ST_CollectionExtract(ST_Transform(CASE WHEN $3::double precision<1 AND $5::boolean THEN ST_Segmentize(g,10000) ELSE g END,$2,4326),3)) AS g FROM buffered) SELECT ST_AsGeoJSON(g,15)::json AS geometry,ST_IsValid(g) AND NOT ST_IsEmpty(g) AND ST_NPoints(g)<=50000 AND ST_CoveredBy(g,ST_MakeEnvelope(-180,-90,180,90,4326)) AS valid, (SELECT ST_GeometryType(g) FROM h) AS hull_type, (SELECT ST_IsValidReason(g) FROM h) AS hull_validity, ST_IsValidReason(g) AS restored_validity, ST_IsEmpty(g) AS empty, ST_NPoints(g) AS vertices, ST_CoveredBy(g,ST_MakeEnvelope(-180,-90,180,90,4326)) AS within_bounds FROM restored`,[JSON.stringify(points),proj,ratio,buffer,concave],concave);
+ const r=q.rows[0];if(!r?.valid){const {geometry,...diagnostics}=r||{};console.error('Monument hull validation:',{algorithm:b.algorithm,ratio,buffer,pointCount:points.length,projection:proj,...diagnostics});}if(!r?.valid)throw fail(400,'No valid polygon produced. For coincident or collinear points choose a positive buffer; otherwise adjust the settings.');
+ data({geometry:r.geometry,title:'Preview',extent_type:'archaeological_distribution',method:'evidence'});
+ res.json({geometry:r.geometry,projection:proj,approximate:east-west>30||north-south>25});
+}));
+
 router.post('/geometry-operation',wrap(async(req,res)=>{
  const b=req.body||{},operation=b.operation;
  if(!['split','merge','footprint','simplify','buffer'].includes(operation))throw fail(400,'Unknown geometry operation.');
@@ -211,7 +259,7 @@ router.post('/save',wrap(async(req,res)=>{
       const before=await published();
       if(status==='approved'?(before.length!==1||before[0]!==Number(current.revision)):before.length!==0)throw fail(409,'Publication state is inconsistent. No draft was created.');
       const rev=Number(current.revision)+1;
-      await client.query(`INSERT INTO cultural_period_extents.revisions(extent_id,revision,geom,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,review_status,editor_id,review_note,editor_parts,reference_usage) SELECT extent_id,$3,geom,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,'draft',$4,$5,editor_parts,reference_usage FROM cultural_period_extents.revisions WHERE extent_id=$1 AND revision=$2`,[id,current.revision,rev,req.actor,`${status==='approved'?'Revision of approved':'Restored withdrawn'} version ${current.revision}`]);
+      await client.query(`INSERT INTO cultural_period_extents.revisions(extent_id,revision,geom,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,review_status,editor_id,review_note,editor_parts,reference_usage,confidence_id,related_records,generation_metadata) SELECT extent_id,$3,geom,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,'draft',$4,$5,editor_parts,reference_usage,confidence_id,related_records,generation_metadata FROM cultural_period_extents.revisions WHERE extent_id=$1 AND revision=$2`,[id,current.revision,rev,req.actor,`${status==='approved'?'Revision of approved':'Restored withdrawn'} version ${current.revision}`]);
       if(JSON.stringify(await published())!==JSON.stringify(before))throw fail(409,'The draft would change public visibility. No changes were saved.');
       await client.query('COMMIT');return res.json({extent_id:id,revision:rev,review_status:'draft'});
     }
@@ -220,25 +268,37 @@ router.post('/save',wrap(async(req,res)=>{
     const published=async()=> (await client.query('SELECT revision FROM cultural_period_extents.v_approved WHERE extent_id=$1',[id])).rows.map(r=>Number(r.revision));
     const before=current?await published():[];
     if(reopening&&(status==='approved'?(before.length!==1||before[0]!==Number(current.revision)):before.length!==0))throw fail(409,'Publication state is inconsistent. No changes were saved.');
-    // Dates are captured from the vocabulary at creation and retained on later revisions.
+    // Omitted date fields retain existing values; explicit null clears a date.
     const parseYear=v=>{if(v==null||String(v).trim()==='')return null; if(!/^-?\d+$/.test(String(v).trim()))throw fail(400,'The vocabulary contains an invalid year.');return Number(v);};
     if(action==='restore'){
       const old=(await client.query(`SELECT ${fields} FROM cultural_period_extents.revisions r WHERE extent_id=$1 AND revision=$2`,[id,b.restore_revision])).rows[0];
       if(!old||old.revision===current.revision)throw fail(400,'Choose an earlier revision.');
-      await client.query(`INSERT INTO cultural_period_extents.revisions(extent_id,revision,geom,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,review_status,editor_id,review_note,editor_parts,reference_usage) SELECT extent_id,$3,geom,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,'draft',$4,$5,editor_parts,reference_usage FROM cultural_period_extents.revisions WHERE extent_id=$1 AND revision=$2`,[id,old.revision,current.revision+1,req.actor,`Restored from version ${old.revision}`]);
+      await client.query(`INSERT INTO cultural_period_extents.revisions(extent_id,revision,geom,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,review_status,editor_id,review_note,editor_parts,reference_usage,confidence_id,related_records,generation_metadata) SELECT extent_id,$3,geom,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,'draft',$4,$5,editor_parts,reference_usage,confidence_id,related_records,generation_metadata FROM cultural_period_extents.revisions WHERE extent_id=$1 AND revision=$2`,[id,old.revision,current.revision+1,req.actor,`Restored from version ${old.revision}`]);
       await client.query('COMMIT');return res.json({extent_id:id,revision:current.revision+1,review_status:'draft'});
     }
-    const values=data({...b,start_year:current?current.start_year:parseYear(dates.date_from),end_year:current?current.end_year:parseYear(dates.date_to)});
-    values.splice(5,0,current?current.date_range:dates.date_range);
+    const fallback=(key,value)=>Object.hasOwn(b,key)?b[key]:value;
+    const values=data({...b,start_year:Object.hasOwn(b,'start_year')?b.start_year:(current?current.start_year:parseYear(dates.date_from)),end_year:Object.hasOwn(b,'end_year')?b.end_year:(current?current.end_year:parseYear(dates.date_to))});
+    if(current){
+      const q=await client.query('SELECT c.date_from,c.date_to,c.date_range FROM cultural_period_extents.extents e JOIN ui.v_lkp_cultural_periods_context c ON c.concept_id::text=e.concept_id WHERE e.extent_id=$1',[id]);
+      if(q.rowCount>1)throw fail(409,'Cultural period chronology is ambiguous.');
+      dates=q.rows[0];
+    }
+    const referenceYear=v=>{const n=Number(v);return v==null||String(v).trim()===''?null:Number.isInteger(n)&&n!==0?n:undefined;};
+    const range=formatExtentDates(values[3],values[4],dates?referenceYear(dates.date_from):undefined,dates?referenceYear(dates.date_to):undefined,dates?.date_range);
+    values.splice(5,0,range);
+    const confidence=fallback('confidence_id',current?.confidence_id??null);
+    if(confidence!==null&&(!Number.isInteger(confidence)||!(await client.query('SELECT 1 FROM ui.v_lkp_cultural_period_extent_confidence WHERE id=$1',[confidence])).rowCount))throw fail(400,'Choose an available confidence level.');
+    const generation=Object.hasOwn(b,'generation_metadata')?b.generation_metadata:current?.generation_metadata??null;
+    if(generation!==null&&(typeof generation!=='object'||Array.isArray(generation)||JSON.stringify(generation).length>6000000))throw fail(400,'Invalid geometry generation metadata.');
     const rev=(current?.revision||0)+1;
       const valid=await client.query(`SELECT ST_IsValid(g) AS valid, ST_IsValidReason(g) AS reason FROM (SELECT ST_SetSRID(ST_GeomFromGeoJSON($1),4326) AS g) q`,[values[0]]);
       let parts=null; if(!valid.rows[0].valid){if(b.preserve_parts!==true)throw fail(400,`Invalid polygon: ${valid.rows[0].reason}`);parts=JSON.stringify(JSON.parse(values[0]).coordinates);values[0]=JSON.stringify(await partitionFootprint(client,values[0]));}
-      await client.query(`INSERT INTO cultural_period_extents.revisions(extent_id,revision,geom,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,review_status,editor_id,review_note,editor_parts,reference_usage) VALUES($1,$2,ST_SetSRID(ST_GeomFromGeoJSON($3),4326),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb)`,[id,rev,...values,next,req.actor,note,parts,JSON.stringify(validateUsage(b.reference_usage))]);
+      await client.query(`INSERT INTO cultural_period_extents.revisions(extent_id,revision,geom,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,review_status,editor_id,review_note,editor_parts,reference_usage,confidence_id,related_records,generation_metadata) VALUES($1,$2,ST_SetSRID(ST_GeomFromGeoJSON($3),4326),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb,$18,$19::text[],$20::jsonb)`,[id,rev,...values,next,req.actor,note,parts,JSON.stringify(validateUsage(b.reference_usage)),confidence,current?.related_records||[],generation==null?null:JSON.stringify(generation)]);
     if(JSON.stringify(await published())!==JSON.stringify(before))throw fail(409,'The edit would change public visibility. No changes were saved.');
     await client.query('COMMIT');res.json({extent_id:id,revision:rev,review_status:next});
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
-router.use((err,req,res,next)=>{if(!err.status)console.error('Extent API:',err.code||err.message);res.status(err.status||500).json({error:err.status?err.message:'Could not complete the request. No changes were saved.'});});
+router.use((err,req,res,next)=>{if(!err.status)console.error('Extent API:',{code:err.code,message:err.message,detail:err.detail,hint:err.hint,where:err.where,routine:err.routine});res.status(err.status||500).json({error:err.status?err.message:'Could not complete the request. No changes were saved.'});});
 router.authorise=wrap(authorise);
 module.exports=router;
 function validateUsage(value){

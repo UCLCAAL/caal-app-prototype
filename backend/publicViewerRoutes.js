@@ -243,6 +243,38 @@ function createPublicRouter(db, env=process.env) {
     res.set('Content-Security-Policy',"default-src 'none'; sandbox");
     res.type('image/svg+xml').send(r.preview_svg);
   }));
+  // Expand a rendered grid cell on demand, using the same public map predicates.
+  router.get('/cluster-records',wrap(async(req,res)=>{
+    const f=parseFilters(req.query),bbox=parseBbox(req.query.bbox),zoom=Number(req.query.zoom);
+    if(!Number.isFinite(zoom)||zoom<0||zoom>=maxZoom()-0.05)throw Error('invalid_zoom');
+    const match=/^([a-z0-9_]+):(-?\d{1,12}):(-?\d{1,12})$/.exec(String(req.query.cluster||''));
+    if(!match||!f.values[0].includes(match[1]))throw Error('invalid_record');
+    const k=f.values.length,values=[...f.values,...bbox];
+    let where=`${f.where} AND footprint_4326 && ST_MakeEnvelope($${k+1},$${k+2},$${k+3},$${k+4},4326) AND anchor_4326 IS NOT NULL`;
+    if(f.spatialPolygon)where+=' AND '+spatialSql(f.spatialPolygon,values,'footprint_4326');
+    values.push(match[1]);const typeParam=values.length;where+=` AND record_type=$${typeParam}::text`;
+    const n=values.length+1;values.push(40075016.68557849/(512*Math.pow(2,zoom))*48,Number(match[2]),Number(match[3]));
+    const columns=`record_type,source_row_id,caal_id,
+      CASE WHEN record_type IN ('rs3_poly','rs3_line','rs3_group') THEN caal_id ELSE left(display_label,200) END AS display_label`;
+    const sql=`SELECT ${columns} FROM viewer_public.v_resource_map_anchors WHERE ${where}
+      AND floor(ST_X(ST_Transform(anchor_4326,3857))/$${n}::double precision)=$${n+1}::double precision
+      AND floor(ST_Y(ST_Transform(anchor_4326,3857))/$${n}::double precision)=$${n+2}::double precision
+      ORDER BY source_row_id LIMIT 21`;
+    const fastEligible=env.CAAL_PUBLIC_VIEWER_SPATIAL_FAST_PATH==='1' && !f.spatialPolygon && f.values.length===1 && f.where==='record_type=ANY($1::text[])';
+    const fastSql=`SELECT ${columns} FROM viewer_public.v_resource_map_anchors_fast
+      WHERE ${f.where} AND record_type=$${typeParam}::text
+      AND footprint_bbox_4326 && ST_MakeEnvelope($${k+1},$${k+2},$${k+3},$${k+4},4326)
+      AND floor(projected_x/$${n}::double precision)=$${n+1}::double precision
+      AND floor(projected_y/$${n}::double precision)=$${n+2}::double precision
+      ORDER BY source_row_id LIMIT 21`;
+    let rows;
+    try { rows=(await db.query(sql,values,{stage:'cluster_records',...(fastEligible?{fastSql}:{})})).rows; }
+    catch(error){
+      if(!fastEligible||!['42P01','42703','42501','42883','55000'].includes(error.code))throw error;
+      rows=(await db.query(sql,values,{stage:'cluster_records:schema_fallback'})).rows;
+    }
+    res.json({ok:true,records:rows.length>20?[]:rows.map(publicRecord),zoom_required:rows.length>20});
+  }));
   router.get('/map',wrap(async(req,res)=>{
     async function mapQuery(stage,sql,params){try{return await db.query(sql,params,{stage});}catch(error){error.map_stage=stage;throw error;}}
     const f=parseFilters(req.query),bbox=parseBbox(req.query.bbox),zoom=Number(req.query.zoom),cap=maxZoom();

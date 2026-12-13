@@ -288,3 +288,5 @@
 
 /* Date ranges use the corrected Cultural Period chronology. */
 .public-tree-date { color:#69726d; font-size:.85em; font-weight:400; }
+
+.public-draggable-popup { max-width: min(320px,var(--public-pick-width,320px)) !important; }
