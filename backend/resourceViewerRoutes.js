@@ -858,10 +858,11 @@ function viewerChronologyUsable(a,b) {
 function viewerChronologyYear(expr) {
   return `CASE WHEN btrim(${expr}::text) ~ '^[+-]?[0-9]{1,12}$' THEN btrim(${expr}::text)::bigint END`;
 }
-function viewerChronologyIdsSql(lo,hi) {
+function viewerChronologyIdsSql(lo,hi,relation='overlap',undated=false) {
   const a='m."Start Date"', b='m."End Date"';
   const valid=viewerChronologyUsable(a,b);
-  return `SELECT m.id::text FROM ui.mv_monuments_caal m
+  // Keep the existing inexpensive overlap path for the default mode.
+  if (relation === 'overlap' && !undated) return `SELECT m.id::text FROM ui.mv_monuments_caal m
     WHERE (${valid} AND ${a} <= ${hi} AND ${b} >= ${lo})
       OR (NOT ${valid} AND EXISTS (
         SELECT 1 FROM ui.v_lkp_cultural_periods_context cp
@@ -869,6 +870,21 @@ function viewerChronologyIdsSql(lo,hi) {
         WHERE cp.concept_id = ANY(m.cultural_periods_arr)
           AND ${viewerChronologyUsable('d.s','d.e')} AND d.s <= ${hi} AND d.e >= ${lo}
       ))`;
+  // Ordinals remove year zero; discrete ranges merge adjacent years correctly.
+  const ord=x=>`(CASE WHEN ${x}<0 THEN ${x}+1 ELSE ${x} END)::bigint`;
+  const range=(x,y)=>`int8range(${ord(x)},${ord(y)},'[]')`;
+  const target=`int8multirange(${range(lo,hi)})`;
+  const op=relation==='within'?'<@':relation==='throughout'?'@>':'&&';
+  const primary=`int8multirange(${range(a,b)}) ${op} ${target}`;
+  return `SELECT m.id::text FROM ui.mv_monuments_caal m
+    WHERE CASE WHEN ${valid} THEN ${primary} ELSE (
+      SELECT CASE WHEN count(*)=0 THEN ${undated?'true':'false'}
+        ELSE range_agg(${range('d.s','d.e')}) ${op} ${target} END
+      FROM ui.v_lkp_cultural_periods_context cp
+      CROSS JOIN LATERAL (SELECT ${viewerChronologyYear('cp.date_from')} AS s, ${viewerChronologyYear('cp.date_to')} AS e) d
+      WHERE cp.concept_id = ANY(m.cultural_periods_arr)
+        AND ${viewerChronologyUsable('d.s','d.e')}
+    ) END`;
 }
 
 function buildViewerWhereSql({
@@ -922,11 +938,13 @@ function buildViewerWhereSql({
   }
 
   const chronologyRange = viewerChronologyRange(req);
+  const chronologyRelation = req.query.chronoRelation || "overlap";
+  if (chronologyRange && !["overlap","within","throughout"].includes(chronologyRelation)) throw new Error("Invalid chronology relation");
   if (chronologyRange) {
     if (!viewerChronologyAllowed(session)) {
       clauses.push("false");
     } else {
-      clauses.push(`${p}record_type = 'monument' AND ${p}source_schema = 'public' AND ${p}source_table = 'CAAL_Monuments' AND ${p}source_row_id IN (${viewerChronologyIdsSql(`$${index}::bigint`,`$${index+1}::bigint`)})`);
+      clauses.push(`${p}record_type = 'monument' AND ${p}source_schema = 'public' AND ${p}source_table = 'CAAL_Monuments' AND ${p}source_row_id IN (${viewerChronologyIdsSql(`$${index}::bigint`,`$${index+1}::bigint`,chronologyRelation,req.query.chronoUndated === "1")})`);
       values.push(...chronologyRange);
       index += 2;
     }

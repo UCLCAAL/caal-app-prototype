@@ -111,7 +111,7 @@
 #viewerTimeline #timelineLimitsError:empty {display:none}
 #viewerTimeline[hidden],#viewerTimeline [hidden],#viewerTimelineToggle[hidden]{display:none!important}
 #viewerTimeline{position:relative;flex:0 0 auto;max-height:44vh;overflow:auto;background:white;border-top:1px solid #cbd5cf;padding:.45rem .75rem;font-size:.82rem;color:#263238;z-index:4}
-#viewerTimeline .action-btn,#viewerTimeline button{cursor:pointer}#viewerTimeline .extent-timeline-head{flex-wrap:wrap}#viewerTimeline .extent-histogram-plot{height:72px;gap:1px}#viewerTimeline .extent-histogram-bin{height:100%}#viewerTimeline .extent-histogram-axis{font-size:.68rem}#viewerTimeline .timeline-date-edit{border:0;background:none;color:#527368;text-decoration:underline}#viewerTimeline #timelineTypeMenu{border:1px solid #cbd5cf;padding:.5rem;max-height:220px;overflow:auto;background:#fff}#viewerTimeline #timelineTypes.is-active{background:#527368;color:#fff}#viewerTimeline #timelineStatus{font-size:.75rem;color:#52635b}#viewerTimelineToggle{margin-left:.5rem;border:1px solid #527368;border-radius:4px;background:white;color:#527368;padding:.3rem .6rem}#viewerTimelineToggle[aria-pressed=true]{background:#527368;color:white}#viewerTimeline .extent-inline-settings>div{position:static}#viewerTimeline .extent-help-text{position:static;max-width:100%}#viewerTimeline #timelineCustom input,#viewerTimeline #timelineDateEditor input{width:7rem}#viewerTimeline .timeline-refresh-icon svg{flex:none}
+#viewerTimeline .action-btn,#viewerTimeline button{cursor:pointer}#viewerTimeline .extent-timeline-head{flex-wrap:wrap}#viewerTimeline .extent-histogram-plot{height:72px;gap:1px}#viewerTimeline .extent-histogram-bin{height:100%}#viewerTimeline .extent-histogram-axis{font-size:.68rem}#viewerTimeline .timeline-date-edit{border:0;background:none;color:#527368;text-decoration:underline}#viewerTimeline #timelineStatus{font-size:.75rem;color:#52635b}#viewerTimelineToggle{margin-left:.5rem;border:1px solid #527368;border-radius:4px;background:white;color:#527368;padding:.3rem .6rem}#viewerTimelineToggle[aria-pressed=true]{background:#527368;color:white}#viewerTimeline .extent-inline-settings>div{position:static}#viewerTimeline .extent-help-text{position:static;max-width:100%}#viewerTimeline #timelineCustom input,#viewerTimeline #timelineDateEditor input{width:7rem}#viewerTimeline .timeline-refresh-icon svg{flex:none}
 
 #viewerTimelineToggle.map-icon-toggle{margin:0;padding:0;width:29px;height:29px;border:0;border-radius:4px;display:grid;place-items:center}
 
@@ -122,8 +122,6 @@
 .viewer-cp-legend {background:color-mix(in srgb,var(--cp-colour) 22%,transparent);border:2px dashed var(--cp-colour);}
 .viewer-chrono-legend-point {background:#a96c55;border:1px solid white;border-radius:50%;}
 #viewerCulturalPeriodsGroup[hidden]{display:none!important;}
-#viewerTimeline #timelinePeriodMenu{border:1px solid #cbd5cf;padding:.5rem;max-height:240px;overflow:auto;background:#fff}
-#viewerTimeline #timelinePeriods.is-active{background:#527368;color:#fff}
 #viewerCPResults .cp-concept-card{position:relative}
 #viewerCPResults .cp-concept-title{border:0;background:transparent;color:inherit;font:inherit;font-weight:700;text-align:left;padding:0 2rem 0 0;cursor:pointer}
 #viewerCPResults .cp-card-action{cursor:pointer;font:inherit}
@@ -143,3 +141,5 @@
 #viewerCPResults .viewer-result-group-pagination{grid-template-columns:minmax(0,1fr) minmax(0,auto) minmax(0,1fr);min-width:0;}
 #viewerCPResults .cp-card-action{font-weight:700;text-decoration:none;}
 #viewerMapLayerCulturalPeriods:disabled{opacity:.5;}
+
+.viewer-chrono-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}.viewer-chrono-fields input{width:100%;box-sizing:border-box}#viewerChronoFields>select{margin:6px 0}#viewerChronoFilter[hidden],#viewerChronoFields[hidden],#viewerPeriodFilter[hidden]{display:none!important}

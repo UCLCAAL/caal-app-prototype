@@ -3506,6 +3506,7 @@ function getSelectedLayerTypes() {
 }
 
 function getSelectedResourceTypes() {
+  if(window.ViewerDateFilter?.active()) return ["monument"];
   return VIEWER_RECORD_TYPES.filter((type) => {
     const input = VIEWER_LAYER_INPUTS[type];
     return input?.checked === true;
@@ -3555,7 +3556,7 @@ function wireViewerClickToggleMultiSelects() {
 function getVisibleMapLayerTypes() {
   const visible = VIEWER_RECORD_TYPES.filter((type) => {
     const input = VIEWER_MAP_LAYER_INPUTS[type];
-    return input?.checked === true;
+    return input?.checked === true && (!window.ViewerDateFilter?.active() || type === "monument");
   });
 
   if (viewerMapLayerSurveyGrid?.checked === true) {
@@ -3758,6 +3759,7 @@ function buildViewerQueryParams({
   }
 
   window.ViewerCulturalPeriods?.addParams(params);
+  window.ViewerDateFilter?.addParams(params);
   window.ViewerChronology?.addParams(params);
   return params;
 }
@@ -3874,6 +3876,7 @@ function decorateViewerLayerFilterIcons() {
 }
 
 function updateViewerDisplayLayerAvailability() {
+  window.ViewerDateFilter?.applyLayerAvailability();
   VIEWER_RECORD_TYPES.forEach((recordType) => {
     const resultsInput =
       VIEWER_LAYER_INPUTS[recordType];
@@ -3888,8 +3891,14 @@ function updateViewerDisplayLayerAvailability() {
       return;
     }
 
+    if(window.ViewerDateFilter?.active() && recordType !== "monument") {
+      mapInput.disabled=true;
+      mapInput.closest("label")?.classList.add("viewer-map-layer-unavailable");
+      mapInput.setAttribute("aria-disabled","true");
+      return; // Preserve the user's map checkbox selection.
+    }
     const availableInResults =
-      resultsInput.checked === true;
+      resultsInput.checked === true || (recordType === "monument" && window.ViewerDateFilter?.active());
 
     const label =
       mapInput.closest("label");
@@ -5054,6 +5063,7 @@ function renderViewerActiveFilterChips() {
       );
     });
 
+  chips.push(...(window.ViewerDateFilter?.chips()||[]));
   chips.push(...(window.ViewerCulturalPeriods?.chips()||[]));
 
   if (viewerFilterRiskMin?.value) {
@@ -5150,6 +5160,8 @@ async function removeViewerActiveFilterChip(chip) {
   if (chip.kind === "caal_id" && viewerFilterCaalId) {
     viewerFilterCaalId.value = "";
   }
+
+  if (chip.kind === "chronology") {window.ViewerDateFilter?.clear();return;}
 
   if (chip.kind === "cultural_period") window.ViewerCulturalPeriods?.removeFilter(chip.value);
 
@@ -16900,6 +16912,7 @@ function scheduleViewerReload() {
 }
 
 async function clearViewerFilters() {
+  window.ViewerDateFilter?.clear(false);
   window.ViewerCulturalPeriods?.clearFilter(false);
   if (viewerSearch) viewerSearch.value = "";
   if (viewerFilterCaalId) viewerFilterCaalId.value = "";
@@ -17636,6 +17649,7 @@ async function initViewerPage() {
     wireViewerEvents();
     wireViewerClickToggleMultiSelects();
     initViewerMap();
+    window.ViewerDateFilter?.init(session);
     window.ViewerChronology?.init(session);
     window.ViewerCulturalPeriods?.init(session);
 

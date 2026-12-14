@@ -187,6 +187,26 @@ router.post('/monument-hull',wrap(async(req,res)=>{
  res.json({geometry:r.geometry,projection:proj,approximate:east-west>30||north-south>25});
 }));
 
+// Hierarchy tools use latest database revisions, never arbitrary client-supplied child geometries.
+router.post('/child-union',wrap(async(req,res)=>{
+ const b=req.body||{}, refs=b.revisions;
+ if(typeof b.concept_id!=='string'||b.concept_id.length>100||!Array.isArray(refs)||!refs.length||refs.length>100||refs.some(r=>!r||typeof r.extent_id!=='string'||!uuid.test(r.extent_id)||!Number.isInteger(r.revision)||r.revision<1||r.revision>2147483647)||new Set(refs.map(r=>r.extent_id.toLowerCase())).size!==refs.length)throw fail(400,'Select 1 to 100 related extents.');
+ const q=await spatialQuery(`WITH requested AS (SELECT * FROM jsonb_to_recordset($2::jsonb) AS x(extent_id uuid,revision integer)), matched AS MATERIALIZED (SELECT a.extent_id,a.revision,a.concept_id,a.geom FROM requested x JOIN cultural_period_extents.v_current a USING(extent_id,revision) JOIN public.concepts_curated_cultural_periods c ON c.concept_id=a.concept_id WHERE (c.parent_id=$1 OR EXISTS (SELECT 1 FROM public.concepts_curated_cultural_periods target WHERE target.concept_id=$1 AND target.parent_id=a.concept_id))), combined AS MATERIALIZED (SELECT count(*) AS n,ST_Multi(ST_Union(geom)) AS g FROM matched) SELECT n,CASE WHEN n=$3 THEN ST_AsGeoJSON(g,15)::json END AS geometry,CASE WHEN n=$3 THEN ST_IsValid(g) AND NOT ST_IsEmpty(g) AND ST_NPoints(g)<=50000 AND ST_NumGeometries(g)<=500 AND ST_CoveredBy(g,ST_MakeEnvelope(-180,-90,180,90,4326)) ELSE false END AS valid,(SELECT jsonb_agg(jsonb_build_object('extent_id',extent_id,'revision',revision,'concept_id',concept_id) ORDER BY extent_id) FROM matched) AS inputs FROM combined`,[b.concept_id,JSON.stringify(refs),refs.length]);
+ const r=q.rows[0];if(Number(r?.n)!==refs.length)throw fail(409,'A latest related revision or hierarchy relationship has changed. Reload the extents and try again.');
+ if(!r.valid)throw fail(400,'The union exceeds geometry limits or is invalid. Select fewer related extents.');
+ data({geometry:r.geometry,title:'Preview',extent_type:'archaeological_distribution',method:'expert'});
+ res.json({geometry:r.geometry,inputs:r.inputs});
+}));
+router.post('/parent-assessment',wrap(async(req,res)=>{
+ const b=req.body||{};
+ if(typeof b.concept_id!=='string'||b.concept_id.length>100||typeof b.extent_id!=='string'||!uuid.test(b.extent_id)||!Number.isInteger(b.revision)||b.revision<1||b.revision>2147483647)throw fail(400,'Choose a related extent.');
+ let [json]=data({geometry:b.geometry,title:'Preview',extent_type:'archaeological_distribution',method:'expert'});
+ if(b.partition===true)json=JSON.stringify(await partitionFootprint({query:spatialQuery},json));
+ const q=await spatialQuery(`WITH parent AS MATERIALIZED (SELECT a.geom FROM cultural_period_extents.v_current a JOIN public.concepts_curated_cultural_periods c ON c.concept_id=a.concept_id WHERE (c.parent_id=$1 OR EXISTS (SELECT 1 FROM public.concepts_curated_cultural_periods target WHERE target.concept_id=$1 AND target.parent_id=a.concept_id)) AND a.extent_id=$2 AND a.revision=$3), child AS MATERIALIZED (SELECT ST_SetSRID(ST_GeomFromGeoJSON($4),4326) AS g), checked AS MATERIALIZED (SELECT g,ST_IsValid(g) AND NOT ST_IsEmpty(g) AS valid FROM child), areas AS MATERIALIZED (SELECT valid,CASE WHEN valid THEN ST_Area(g::geography)/1000000 END AS child_km2,CASE WHEN valid THEN ST_Area(ST_CollectionExtract(ST_Intersection(g,parent.geom),3)::geography)/1000000 END AS inside_km2,CASE WHEN valid THEN ST_Area(ST_CollectionExtract(ST_Difference(g,parent.geom),3)::geography)/1000000 END AS outside_km2 FROM checked CROSS JOIN parent) SELECT * FROM areas`,[b.concept_id,b.extent_id,b.revision,json]);
+ const r=q.rows[0];if(!r)throw fail(409,'The related revision has changed. Reload the extents and try again.');if(!r.valid)throw fail(400,'Finish or correct the working geometry before assessing it.');
+ res.json({child_km2:r.child_km2,inside_km2:r.inside_km2,outside_km2:r.outside_km2});
+}));
+
 router.post('/geometry-operation',wrap(async(req,res)=>{
  const b=req.body||{},operation=b.operation;
  if(!['split','merge','footprint','simplify','buffer'].includes(operation))throw fail(400,'Unknown geometry operation.');

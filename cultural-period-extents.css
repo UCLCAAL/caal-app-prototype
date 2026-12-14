@@ -342,3 +342,54 @@
 .extent-pick-drag{display:flex;align-items:center;justify-content:center;width:28px;height:32px;padding:0;border:0;border-radius:3px;background:#f1f3f2;color:#487061;font:19px/1 Arial,sans-serif;cursor:grab;touch-action:none;user-select:none;}
 .extent-pick-drag:active{cursor:grabbing;}
 .extent-pick-popup.is-moved .maplibregl-popup-tip{visibility:hidden;}
+
+/* Phase 1.18: hierarchy tools and approved parent reference. */
+#extentApp .extent-hierarchy-tools{display:block}
+#extentApp .extent-hierarchy-heading{cursor:pointer;list-style:none}
+#extentApp .extent-hierarchy-heading::-webkit-details-marker{display:none}
+#extentApp .extent-hierarchy-heading::after{content:'▾';color:#526d62;font-size:.85rem}
+#extentApp .extent-hierarchy-tools[open] .extent-hierarchy-heading::after{content:'▴'}
+#extentApp .extent-hierarchy-body{display:grid;gap:.35rem;margin-top:.5rem}
+#extentApp .extent-hierarchy-tools:not([open]) .extent-hierarchy-body{display:none}
+#extentApp .extent-hierarchy-tools[hidden]{display:none}
+#extentApp .extent-hierarchy-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin-top:.35rem}
+#extentApp .extent-hierarchy-actions label{display:flex;align-items:center;gap:.35rem}
+#extentApp .extent-hierarchy-result{font-size:.82rem;line-height:1.4;color:#59665f;white-space:pre-line}
+#extentApp .extent-hierarchy-result:empty{display:none}
+#extentApp #childUnion:disabled{opacity:.35;cursor:not-allowed;pointer-events:none}
+#extentApp .extent-child-choices{max-height:180px;overflow-y:auto;display:grid;gap:.45rem}
+#extentApp .extent-child-choices label{display:flex;align-items:flex-start;gap:.35rem;overflow-wrap:anywhere}
+#extentApp .extent-child-choices input{flex:none;margin-top:.2rem}
+
+/* Match the normal record information blocks outside edit mode. */
+#extentApp .extent-hierarchy-view .extent-hierarchy-heading strong{font-size:inherit;font-weight:400;text-transform:uppercase;color:var(--muted,#65727d)}
+#extentApp .extent-hierarchy-view .extent-hierarchy-heading{font-size:.85rem}
+#extentApp .extent-hierarchy-view .extent-hierarchy-result{font-size:inherit;color:inherit}
+
+#extentApp .extent-monument-browse>summary{font-size:0.98rem;font-weight:700;cursor:pointer;margin-bottom:6px}
+#extentApp .extent-monument-browse .cp-timeline-tree{max-height:220px;overflow:auto;margin:6px 0 10px}
+#extentApp .extent-monument-browse .period-match-label{display:block;margin-top:8px}
+
+#extentApp #browseMonuments[aria-pressed="true"]{background:#527368;color:#fff;border-color:#527368}
+#extentApp #browseMonumentActions{position:relative}
+#extentApp #browseMonumentActions{margin-bottom:8px}
+#extentApp #timelineTreeTypes{max-height:340px}
+#extentApp .extent-chrono .results-panel-header{margin-bottom:6px}
+#extentApp #chronoFields[hidden],#extentApp #chronoRangeLabel[hidden]{display:none!important}
+#extentApp #chronoFields>select{margin:6px 0}
+
+#extentApp .extent-create-row{display:flex;align-items:center;gap:8px;justify-content:space-between;margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--panel-soft)}
+#extentApp .extent-create-row #periodInfo{margin:0;min-width:0;flex:1;overflow-wrap:anywhere;font-size:0.85rem;color:var(--text)}
+#extentApp .extent-create-row #newExtent{flex:none;white-space:nowrap;margin:0;font-size:0.85rem;padding:0.4rem 0.6rem}
+#extentApp .extent-match-anchor{position:relative;display:inline-flex;align-items:center}
+#extentApp .extent-match-trigger{display:inline-flex;align-items:center;justify-content:center;padding:5px 9px;color:#426b5d;margin:0}
+#extentApp .extent-match-trigger[hidden],#extentApp #periodMatchSettings>summary[hidden]{display:none!important}
+#extentApp .extent-match-anchor #periodMatchSettings{position:absolute;top:100%;right:0;width:0;height:0;margin:0}
+#extentApp .extent-match-anchor #periodMatchSettings>.period-match-panel{top:0;bottom:auto;right:0;left:auto;width:min(280px,calc(100vw - 32px));min-width:0;max-width:none}
+#extentApp #browseMatchAnchor{position:static}
+#extentApp #browseMatchAnchor #periodMatchSettings{position:absolute;top:100%;left:0;right:auto;width:min(280px,100%);height:0;z-index:110}
+#extentApp #browseMatchAnchor #periodMatchSettings>.period-match-panel{left:0;right:auto;width:100%;max-width:none}
+#extentApp #browseMonumentStatus{font-size:.85em;font-weight:600;color:#52665c;overflow-wrap:anywhere}
+#extentApp #browseMonumentStatus[hidden]{display:none!important}
+#extentApp .extent-create-row #newExtent:not(:disabled){color:#426b5d;border-color:#527368;background:#fff}
+#extentApp .extent-create-row #newExtent:not(:disabled):hover{background:#edf3ef}

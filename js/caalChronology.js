@@ -15,6 +15,12 @@ function rangeLabel(a,b){return a===b?year(historical(a)):year(historical(a))+' 
 // zero and reversed ranges. Deep-time dates within this broad guard remain eligible.
 function usable(r,ceiling=2100){const i=interval(r);return i&&Number(r.start_year)>=-10000000&&Number(r.end_year)<=ceiling?i:null;}
 function resolve(r,conceptMap,ceiling=2100){const primary=usable(r,ceiling);if(primary)return {...r,intervals:[primary],date_source:'recorded'};const intervals=(r.period_ids||[]).map(id=>usable(conceptMap.get(id)||{},ceiling)).filter(Boolean);return {...r,intervals,date_source:intervals.length?'cultural period':'undated'};}
+function matchesIntervals(r,a,b,relation='overlap',undated=false){
+ const intervals=r.intervals||[];if(!intervals.length)return undated;
+ if(relation==='within')return intervals.every(i=>i[0]>=a&&i[1]<=b);
+ if(relation==='throughout'){let cursor=a;for(const i of [...intervals].sort((x,y)=>x[0]-y[0])){if(i[1]<cursor)continue;if(i[0]>cursor)return false;cursor=i[1]+1;if(cursor>b)return true;}return false;}
+ return overlaps(r,a,b);
+}
 function overlaps(r,a,b){return r.intervals.some(i=>i[0]<=b&&i[1]>=a);}
 function zoomDomain(lo,hi,a,b,y){if(![lo,hi,a,b,y].every(Number.isSafeInteger)||lo>=hi||a>b||y<lo||y>hi)return null;let l=Math.max(lo,Math.min(a,y)),h=Math.min(hi,Math.max(b,y));if(l===h){l=Math.max(lo,l-1);h=Math.min(hi,h+1);}return l>=h||(l===lo&&h===hi)?null:[l,h];}
 function monumentHistogram(records,lo,hi,n=60,requestedStep=0){const step=Math.max(1,Math.ceil((hi-lo+1)/(requestedStep?240:n)),requestedStep||0),count=Math.ceil((hi-lo+1)/step),diff=Array(count+1).fill(0);for(const r of records){const spans=r.intervals.filter(i=>i[0]<=hi&&i[1]>=lo).map(i=>[Math.floor((Math.max(lo,i[0])-lo)/step),Math.floor((Math.min(hi,i[1])-lo)/step)]).sort((a,b)=>a[0]-b[0]);let merged=null;for(const span of spans){if(merged&&span[0]<=merged[1]+1)merged[1]=Math.max(merged[1],span[1]);else{if(merged){diff[merged[0]]++;diff[merged[1]+1]--;}merged=span;}}if(merged){diff[merged[0]]++;diff[merged[1]+1]--;}}let active=0;return Array.from({length:count},(_,i)=>{active+=diff[i];return {start:lo+i*step,end:Math.min(hi,lo+(i+1)*step-1),count:active};});}
@@ -42,5 +48,5 @@ function installTimelineResize(panel,resizeMap){
  grip.addEventListener('keydown',e=>{if(!['ArrowUp','ArrowDown','Home','End'].includes(e.key))return;e.preventDefault();if(e.key==='Home')reset();else if(e.key==='End')setHeight(64);else setHeight(panel.getBoundingClientRect().height+(e.key==='ArrowUp'?32:-32));});
  window.addEventListener('resize',()=>{if(panel.style.maxHeight&&!panel.hidden)setHeight(parseFloat(panel.style.maxHeight));});
 }
-const api={installTimelineResize,clampSelection,zoomDomain,descendantIds,associated,parse,ordinal,historical,year,interval,matches,histogram,rangeLabel,usable,resolve,overlaps,monumentHistogram,packTracks};if(typeof module!=='undefined')module.exports=api;else root.CAALChronology=api;
+const api={installTimelineResize,clampSelection,zoomDomain,descendantIds,associated,parse,ordinal,historical,year,interval,matches,histogram,rangeLabel,usable,resolve,overlaps,matchesIntervals,monumentHistogram,packTracks};if(typeof module!=='undefined')module.exports=api;else root.CAALChronology=api;
 })(typeof window!=='undefined'?window:globalThis);
