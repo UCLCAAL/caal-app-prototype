@@ -1,0 +1,28 @@
+/* Shared chronology layout. Keep the page adapters and map layers independent. */
+#extentApp .caal-integrated-timeline .extent-histogram-plot,
+#viewerTimeline.caal-integrated-timeline .extent-histogram-plot{position:relative;gap:0;overflow:visible;touch-action:none}
+#extentApp .caal-timeline-overview .extent-histogram-plot,
+#viewerTimeline .caal-timeline-overview .extent-histogram-plot{height:25px;margin-top:.25rem}
+.caal-integrated-timeline .caal-histogram-brush{position:absolute;inset:0;pointer-events:none;z-index:3;--brush:#bd286d}
+.caal-integrated-timeline .caal-timeline-overview .caal-histogram-brush{--brush:#527368}
+.caal-integrated-timeline .caal-brush-band{position:absolute;top:0;bottom:0;border:1px solid var(--brush);background:color-mix(in srgb,var(--brush) 9%,transparent);box-sizing:border-box;pointer-events:auto;cursor:grab;touch-action:none}
+.caal-integrated-timeline .caal-brush-band:active{cursor:grabbing}
+.caal-integrated-timeline .caal-brush-handle{position:absolute;top:0;bottom:0;width:9px;padding:0;transform:translateX(-50%);border:1px solid white;border-radius:3px;background:var(--brush);pointer-events:auto;cursor:ew-resize;touch-action:none;z-index:1;box-sizing:border-box}
+.caal-integrated-timeline .caal-brush-handle::after{content:'';position:absolute;width:3px;height:11px;border-left:1px solid white;border-right:1px solid white;left:2px;top:calc(50% - 5px)}
+.caal-integrated-timeline .caal-brush-handle:focus-visible{outline:2px solid #263238;outline-offset:2px}
+.caal-integrated-timeline .caal-brush-handle:disabled{pointer-events:none;opacity:.5}
+.caal-integrated-timeline .caal-brush-handle[hidden],.caal-integrated-timeline .caal-histogram-brush[hidden]{display:none!important}
+#extentApp .caal-integrated-timeline .timeline-map-group,#viewerTimeline.caal-integrated-timeline .timeline-map-group{border:0;margin:.2rem 0;padding:0}
+.caal-integrated-timeline .caal-playback-section{border-top:1px solid #dce3df;margin-top:.4rem;padding-top:.4rem}
+.caal-integrated-timeline .caal-timeline-settings>summary{list-style:none;cursor:pointer;border:1px solid #cbd5cf;border-radius:4px;padding:.15rem .4rem;color:#527368;background:#fff}
+.caal-integrated-timeline .caal-timeline-settings>summary::-webkit-details-marker{display:none}
+.caal-integrated-timeline .caal-timeline-settings-body{display:flex;flex-direction:column;gap:.35rem;padding:.4rem;background:#fff;border:1px solid #cbd5cf;border-radius:4px}
+.caal-integrated-timeline .caal-timeline-settings[open]{flex-basis:100%;order:10}
+.caal-integrated-timeline .caal-playback-custom{display:flex;flex-wrap:wrap;gap:.4rem}
+.caal-integrated-timeline .caal-playback-custom[hidden]{display:none!important}
+.caal-integrated-timeline .caal-playback-custom input{width:7em}
+.caal-integrated-timeline .caal-playback-error{color:#a12f38;font-size:.75rem}
+.caal-integrated-timeline .caal-playback-error:empty{display:none}
+#extentApp .caal-integrated-timeline #timelineTracks{max-height:100px;overflow:auto}
+#extentApp .caal-timeline-overview .extent-histogram-bin.is-current,#viewerTimeline .caal-timeline-overview .extent-histogram-bin.is-current{background:#e3ebe6}
+#extentApp .caal-timeline-overview .extent-histogram-bin.is-current .extent-histogram-bar,#viewerTimeline .caal-timeline-overview .extent-histogram-bin.is-current .extent-histogram-bar{background:#527368}
