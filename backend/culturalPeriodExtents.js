@@ -95,13 +95,13 @@ router.get('/confidence',wrap(async(req,res)=>{
 }));
 const fields = `r.extent_id,r.revision,r.title,r.extent_type,r.start_year,r.end_year,r.date_range,r.source_reference,r.source_uri,r.method,r.uncertainty_note,r.review_status,r.editor_id,r.edited_at,r.review_note,r.editor_parts,r.reference_usage,r.confidence_id,r.related_records,r.generation_metadata,ST_Area(r.geom::geography)/1000000 AS area_km2,ST_Perimeter(r.geom::geography)/1000 AS perimeter_km,ST_NumGeometries(r.geom) AS footprint_parts,ST_AsGeoJSON(r.geom,15)::json AS geometry`;
 router.get('/extents',wrap(async(req,res)=>{
-  const {rows} = await pool.query(`SELECT e.concept_id,e.created_by,e.created_at,(SELECT username FROM public.v_app_user_session_profile WHERE user_id::text=e.created_by LIMIT 1) AS creator_name,(SELECT username FROM public.v_app_user_session_profile WHERE user_id::text=r.editor_id LIMIT 1) AS editor_name,${fields} FROM cultural_period_extents.extents e JOIN LATERAL (SELECT * FROM cultural_period_extents.revisions WHERE extent_id=e.extent_id ORDER BY revision DESC LIMIT 1) r ON true WHERE ($1::text IS NULL OR e.concept_id=$1) ORDER BY r.edited_at DESC`,[req.query.concept_id||null]);
+  const {rows} = await pool.query(`SELECT e.concept_id,e.created_by,e.created_at,(SELECT username FROM public.v_app_user_session_profile WHERE user_id::text=e.created_by LIMIT 1) AS creator_name,(SELECT username FROM public.v_app_user_session_profile WHERE user_id::text=r.editor_id LIMIT 1) AS editor_name,${fields} FROM cultural_period_extents.extents e JOIN LATERAL (SELECT * FROM cultural_period_extents.revisions WHERE extent_id=e.extent_id ORDER BY revision DESC LIMIT 1) r ON true WHERE r.review_status<>'withdrawn' AND ($1::text IS NULL OR e.concept_id=$1) ORDER BY r.edited_at DESC`,[req.query.concept_id||null]);
   const approved = await pool.query(`SELECT concept_id,extent_id,created_by,created_at,revision,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,approved_at AS edited_at,confidence_id,related_records,generation_metadata,ST_AsGeoJSON(geom,15)::json AS geometry FROM cultural_period_extents.v_approved WHERE ($1::text IS NULL OR concept_id=$1)`,[req.query.concept_id||null]);
   res.json({extents:rows,approved:approved.rows});
 }));
 router.get('/history/:id',wrap(async(req,res)=>{
   if (!uuid.test(req.params.id)) throw fail(400,'Invalid extent.');
-  const {rows} = await pool.query(`SELECT ${fields},(SELECT username FROM public.v_app_user_session_profile WHERE user_id::text=r.editor_id LIMIT 1) AS editor_name FROM cultural_period_extents.revisions r JOIN cultural_period_extents.extents e USING(extent_id) WHERE e.extent_id=$1 ORDER BY revision DESC`,[req.params.id]);
+  const {rows} = await pool.query(`SELECT ${fields},(SELECT username FROM public.v_app_user_session_profile WHERE user_id::text=r.editor_id LIMIT 1) AS editor_name FROM cultural_period_extents.revisions r JOIN cultural_period_extents.extents e USING(extent_id) WHERE e.extent_id=$1 AND ($2::boolean OR EXISTS (SELECT 1 FROM cultural_period_extents.v_current latest WHERE latest.extent_id=e.extent_id AND latest.review_status<>'withdrawn')) ORDER BY revision DESC`,[req.params.id,req.extentAdmin]);
   if (!rows.length) throw fail(404,'Extent not found.');
   res.json({history:rows});
 }));
@@ -191,7 +191,7 @@ router.post('/monument-hull',wrap(async(req,res)=>{
 router.post('/child-union',wrap(async(req,res)=>{
  const b=req.body||{}, refs=b.revisions;
  if(typeof b.concept_id!=='string'||b.concept_id.length>100||!Array.isArray(refs)||!refs.length||refs.length>100||refs.some(r=>!r||typeof r.extent_id!=='string'||!uuid.test(r.extent_id)||!Number.isInteger(r.revision)||r.revision<1||r.revision>2147483647)||new Set(refs.map(r=>r.extent_id.toLowerCase())).size!==refs.length)throw fail(400,'Select 1 to 100 related extents.');
- const q=await spatialQuery(`WITH requested AS (SELECT * FROM jsonb_to_recordset($2::jsonb) AS x(extent_id uuid,revision integer)), matched AS MATERIALIZED (SELECT a.extent_id,a.revision,a.concept_id,a.geom FROM requested x JOIN cultural_period_extents.v_current a USING(extent_id,revision) JOIN public.concepts_curated_cultural_periods c ON c.concept_id=a.concept_id WHERE (c.parent_id=$1 OR EXISTS (SELECT 1 FROM public.concepts_curated_cultural_periods target WHERE target.concept_id=$1 AND target.parent_id=a.concept_id))), combined AS MATERIALIZED (SELECT count(*) AS n,ST_Multi(ST_Union(geom)) AS g FROM matched) SELECT n,CASE WHEN n=$3 THEN ST_AsGeoJSON(g,15)::json END AS geometry,CASE WHEN n=$3 THEN ST_IsValid(g) AND NOT ST_IsEmpty(g) AND ST_NPoints(g)<=50000 AND ST_NumGeometries(g)<=500 AND ST_CoveredBy(g,ST_MakeEnvelope(-180,-90,180,90,4326)) ELSE false END AS valid,(SELECT jsonb_agg(jsonb_build_object('extent_id',extent_id,'revision',revision,'concept_id',concept_id) ORDER BY extent_id) FROM matched) AS inputs FROM combined`,[b.concept_id,JSON.stringify(refs),refs.length]);
+ const q=await spatialQuery(`WITH requested AS (SELECT * FROM jsonb_to_recordset($2::jsonb) AS x(extent_id uuid,revision integer)), matched AS MATERIALIZED (SELECT a.extent_id,a.revision,a.concept_id,a.geom FROM requested x JOIN cultural_period_extents.v_current a USING(extent_id,revision) JOIN public.concepts_curated_cultural_periods c ON c.concept_id=a.concept_id WHERE a.review_status<>'withdrawn' AND (c.parent_id=$1 OR EXISTS (SELECT 1 FROM public.concepts_curated_cultural_periods target WHERE target.concept_id=$1 AND target.parent_id=a.concept_id))), combined AS MATERIALIZED (SELECT count(*) AS n,ST_Multi(ST_Union(geom)) AS g FROM matched) SELECT n,CASE WHEN n=$3 THEN ST_AsGeoJSON(g,15)::json END AS geometry,CASE WHEN n=$3 THEN ST_IsValid(g) AND NOT ST_IsEmpty(g) AND ST_NPoints(g)<=50000 AND ST_NumGeometries(g)<=500 AND ST_CoveredBy(g,ST_MakeEnvelope(-180,-90,180,90,4326)) ELSE false END AS valid,(SELECT jsonb_agg(jsonb_build_object('extent_id',extent_id,'revision',revision,'concept_id',concept_id) ORDER BY extent_id) FROM matched) AS inputs FROM combined`,[b.concept_id,JSON.stringify(refs),refs.length]);
  const r=q.rows[0];if(Number(r?.n)!==refs.length)throw fail(409,'A latest related revision or hierarchy relationship has changed. Reload the extents and try again.');
  if(!r.valid)throw fail(400,'The union exceeds geometry limits or is invalid. Select fewer related extents.');
  data({geometry:r.geometry,title:'Preview',extent_type:'archaeological_distribution',method:'expert'});
@@ -202,7 +202,7 @@ router.post('/parent-assessment',wrap(async(req,res)=>{
  if(typeof b.concept_id!=='string'||b.concept_id.length>100||typeof b.extent_id!=='string'||!uuid.test(b.extent_id)||!Number.isInteger(b.revision)||b.revision<1||b.revision>2147483647)throw fail(400,'Choose a related extent.');
  let [json]=data({geometry:b.geometry,title:'Preview',extent_type:'archaeological_distribution',method:'expert'});
  if(b.partition===true)json=JSON.stringify(await partitionFootprint({query:spatialQuery},json));
- const q=await spatialQuery(`WITH parent AS MATERIALIZED (SELECT a.geom FROM cultural_period_extents.v_current a JOIN public.concepts_curated_cultural_periods c ON c.concept_id=a.concept_id WHERE (c.parent_id=$1 OR EXISTS (SELECT 1 FROM public.concepts_curated_cultural_periods target WHERE target.concept_id=$1 AND target.parent_id=a.concept_id)) AND a.extent_id=$2 AND a.revision=$3), child AS MATERIALIZED (SELECT ST_SetSRID(ST_GeomFromGeoJSON($4),4326) AS g), checked AS MATERIALIZED (SELECT g,ST_IsValid(g) AND NOT ST_IsEmpty(g) AS valid FROM child), areas AS MATERIALIZED (SELECT valid,CASE WHEN valid THEN ST_Area(g::geography)/1000000 END AS child_km2,CASE WHEN valid THEN ST_Area(ST_CollectionExtract(ST_Intersection(g,parent.geom),3)::geography)/1000000 END AS inside_km2,CASE WHEN valid THEN ST_Area(ST_CollectionExtract(ST_Difference(g,parent.geom),3)::geography)/1000000 END AS outside_km2 FROM checked CROSS JOIN parent) SELECT * FROM areas`,[b.concept_id,b.extent_id,b.revision,json]);
+ const q=await spatialQuery(`WITH parent AS MATERIALIZED (SELECT a.geom FROM cultural_period_extents.v_current a JOIN public.concepts_curated_cultural_periods c ON c.concept_id=a.concept_id WHERE (c.parent_id=$1 OR EXISTS (SELECT 1 FROM public.concepts_curated_cultural_periods target WHERE target.concept_id=$1 AND target.parent_id=a.concept_id)) AND a.review_status<>'withdrawn' AND a.extent_id=$2 AND a.revision=$3), child AS MATERIALIZED (SELECT ST_SetSRID(ST_GeomFromGeoJSON($4),4326) AS g), checked AS MATERIALIZED (SELECT g,ST_IsValid(g) AND NOT ST_IsEmpty(g) AS valid FROM child), areas AS MATERIALIZED (SELECT valid,CASE WHEN valid THEN ST_Area(g::geography)/1000000 END AS child_km2,CASE WHEN valid THEN ST_Area(ST_CollectionExtract(ST_Intersection(g,parent.geom),3)::geography)/1000000 END AS inside_km2,CASE WHEN valid THEN ST_Area(ST_CollectionExtract(ST_Difference(g,parent.geom),3)::geography)/1000000 END AS outside_km2 FROM checked CROSS JOIN parent) SELECT * FROM areas`,[b.concept_id,b.extent_id,b.revision,json]);
  const r=q.rows[0];if(!r)throw fail(409,'The related revision has changed. Reload the extents and try again.');if(!r.valid)throw fail(400,'Finish or correct the working geometry before assessing it.');
  res.json({child_km2:r.child_km2,inside_km2:r.inside_km2,outside_km2:r.outside_km2});
 }));
@@ -270,9 +270,10 @@ router.post('/save',wrap(async(req,res)=>{
       id=(await client.query('INSERT INTO cultural_period_extents.extents(concept_id,created_by) VALUES($1,$2) RETURNING extent_id',[b.concept_id,req.actor])).rows[0].extent_id;
     }
     const status=current?.review_status;
+    if(status==='withdrawn')throw fail(409,'This extent has been withdrawn. Recovery requires a separate administrative action.');
     const next='draft',note='';
     if(action==='revise'){
-      if(!['approved','withdrawn'].includes(status))throw fail(409,'Only an approved or withdrawn extent can be reopened as a draft.');
+      if(status!=='approved')throw fail(409,'Only an approved extent can be reopened as a draft.');
       // Verify that the live approved view agrees with the current publication state.
       // Abort the whole transaction if appending a draft would change public visibility.
       const published=async()=> (await client.query('SELECT revision FROM cultural_period_extents.v_approved WHERE extent_id=$1',[id])).rows.map(r=>Number(r.revision));
@@ -283,7 +284,7 @@ router.post('/save',wrap(async(req,res)=>{
       if(JSON.stringify(await published())!==JSON.stringify(before))throw fail(409,'The draft would change public visibility. No changes were saved.');
       await client.query('COMMIT');return res.json({extent_id:id,revision:rev,review_status:'draft'});
     }
-    const reopening=action==='save'&&['approved','withdrawn'].includes(status);
+    const reopening=action==='save'&&status==='approved';
     if((owner!==req.actor&&!req.extentAdmin)||(status&&status!=='draft'&&!reopening))throw fail(403,'This extent cannot currently be edited.');
     const published=async()=> (await client.query('SELECT revision FROM cultural_period_extents.v_approved WHERE extent_id=$1',[id])).rows.map(r=>Number(r.revision));
     const before=current?await published():[];
@@ -308,12 +309,17 @@ router.post('/save',wrap(async(req,res)=>{
     values.splice(5,0,range);
     const confidence=fallback('confidence_id',current?.confidence_id??null);
     if(confidence!==null&&(!Number.isInteger(confidence)||!(await client.query('SELECT 1 FROM ui.v_lkp_cultural_period_extent_confidence WHERE id=$1',[confidence])).rowCount))throw fail(400,'Choose an available confidence level.');
+    let related=current?.related_records||[];
+    if(Object.hasOwn(b,'related_records')){
+      if(!Array.isArray(b.related_records)||b.related_records.length>100||b.related_records.some(id=>typeof id!=='string'||!/^[A-Za-z0-9_./-]{1,250}$/.test(id)))throw fail(400,'Invalid relationships. Enter up to 100 valid CAAL IDs.');
+      const seen=new Set();related=b.related_records.filter(id=>{const key=id.toLowerCase();if(seen.has(key))return false;seen.add(key);return true;});
+    }
     const generation=Object.hasOwn(b,'generation_metadata')?b.generation_metadata:current?.generation_metadata??null;
     if(generation!==null&&(typeof generation!=='object'||Array.isArray(generation)||JSON.stringify(generation).length>6000000))throw fail(400,'Invalid geometry generation metadata.');
     const rev=(current?.revision||0)+1;
       const valid=await client.query(`SELECT ST_IsValid(g) AS valid, ST_IsValidReason(g) AS reason FROM (SELECT ST_SetSRID(ST_GeomFromGeoJSON($1),4326) AS g) q`,[values[0]]);
       let parts=null; if(!valid.rows[0].valid){if(b.preserve_parts!==true)throw fail(400,`Invalid polygon: ${valid.rows[0].reason}`);parts=JSON.stringify(JSON.parse(values[0]).coordinates);values[0]=JSON.stringify(await partitionFootprint(client,values[0]));}
-      await client.query(`INSERT INTO cultural_period_extents.revisions(extent_id,revision,geom,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,review_status,editor_id,review_note,editor_parts,reference_usage,confidence_id,related_records,generation_metadata) VALUES($1,$2,ST_SetSRID(ST_GeomFromGeoJSON($3),4326),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb,$18,$19::text[],$20::jsonb)`,[id,rev,...values,next,req.actor,note,parts,JSON.stringify(validateUsage(b.reference_usage)),confidence,current?.related_records||[],generation==null?null:JSON.stringify(generation)]);
+      await client.query(`INSERT INTO cultural_period_extents.revisions(extent_id,revision,geom,title,extent_type,start_year,end_year,date_range,source_reference,source_uri,method,uncertainty_note,review_status,editor_id,review_note,editor_parts,reference_usage,confidence_id,related_records,generation_metadata) VALUES($1,$2,ST_SetSRID(ST_GeomFromGeoJSON($3),4326),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb,$18,$19::text[],$20::jsonb)`,[id,rev,...values,next,req.actor,note,parts,JSON.stringify(validateUsage(b.reference_usage)),confidence,related,generation==null?null:JSON.stringify(generation)]);
     if(JSON.stringify(await published())!==JSON.stringify(before))throw fail(409,'The edit would change public visibility. No changes were saved.');
     await client.query('COMMIT');res.json({extent_id:id,revision:rev,review_status:next});
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}

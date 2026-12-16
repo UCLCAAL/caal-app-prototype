@@ -393,3 +393,30 @@
 #extentApp #browseMonumentStatus[hidden]{display:none!important}
 #extentApp .extent-create-row #newExtent:not(:disabled){color:#426b5d;border-color:#527368;background:#fff}
 #extentApp .extent-create-row #newExtent:not(:disabled):hover{background:#edf3ef}
+
+#extentApp #extentRelatedRecords .caal-chip-input{width:auto;min-width:0;flex:1 1 10rem}
+#extentApp .extent-related-read{display:flex;flex-wrap:wrap;gap:.35rem;align-items:center}
+#extentApp .extent-related-chip{max-width:100%;overflow-wrap:anywhere}
+#extentApp #extentRelatedRecords .filter-help{margin:.35rem 0 0}
+
+#extentApp #extentRelatedRecords{margin-top:.6rem}
+
+/* Reuse the shared Monuments/Archive field group styling in the extent pane. */
+#extentApp #viewerRecordDetails .extent-detail-group{margin:0 0 .75rem;min-width:0}
+#extentApp #editFields .extent-detail-group{margin:0}
+#extentApp #metadata{display:grid;gap:.75rem}
+#extentApp #metadata>.extent-detail-group{margin:0}
+#extentApp .extent-detail-group .group-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+#extentApp .extent-detail-group .detail-item{min-width:0;margin:0}
+#extentApp .extent-detail-group .extent-years{grid-column:1/-1}
+#extentApp .extent-view-mode .extent-date-help{display:none}
+#extentApp .extent-value-empty{color:var(--muted);font-style:italic;opacity:.75}
+#extentApp #extentRelatedRecords{margin:0}
+#extentApp #viewerDetailPane.extent-editing .extent-detail-group{background:#edf4f0;border-color:#c2d3ca}
+#extentApp #viewerDetailPane.extent-editing .extent-detail-group .section-header{border:0;border-bottom:1px solid #c2d3ca}
+#extentApp #metadata #state:empty{display:none}
+#extentApp .extent-detail-group .extent-date-help,#extentApp .extent-detail-group .extent-vocabulary-dates{grid-column:1/-1}
+#extentApp .extent-detail-group .detail-value{overflow-wrap:anywhere}
+#extentApp #hierarchyTools.extent-hierarchy-view{padding:.9rem;border-color:#dfe6e2;background:#fafcfb}
+#extentApp #hierarchyTools.extent-hierarchy-view .extent-hierarchy-heading strong{font-size:.95rem;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--text)}
+#extentApp #hierarchyTools.extent-hierarchy-view[open] .extent-hierarchy-heading{border-bottom:1px solid var(--border);padding-bottom:.5rem;margin-bottom:.5rem}
